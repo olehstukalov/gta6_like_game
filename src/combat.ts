@@ -11,6 +11,7 @@ export type RayHit =
   | { type: 'world'; t: number }
   | { type: 'deer'; t: number; deer: Deer; zone: HitZone }
   | { type: 'ped'; t: number; ped: Ped }
+  | { type: 'occupant'; t: number; v: Vehicle; seat: NonNullable<ReturnType<Vehicle['cabinHit']>> }
   | { type: 'vehicle'; t: number; v: Vehicle }
 
 function raySphere(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, cx: number, cy: number, cz: number, r: number): number | null {
@@ -206,8 +207,12 @@ export class Combat {
         if (r.killed) g.ui.toast(`${hit.deer.role === 'trophy' ? 'Trophy buck' : 'Deer'} down. Hold E beside it to harvest`, 'good')
       } else if (hit.type === 'ped') {
         this.addPuff(end, true)
-        g.ambient.shootPed(hit.ped)
+        g.ambient.downPed(hit.ped)
         g.police.raise(3, 'person shot')
+      } else if (hit.type === 'occupant') {
+        hit.v.hitOccupant(hit.seat)
+        this.addPuff(end, true)
+        g.police.raise(5, 'occupant killed')
       } else if (hit.type === 'vehicle') {
         this.addPuff(end, false)
         g.onVehicleShot(hit.v)
@@ -244,6 +249,16 @@ export class Combat {
     }
     for (const v of g.vehicles) {
       if (v.occupied) continue
+      if (v.ai) {
+        const ray = new THREE.Raycaster(o, d, 0, best?.t ?? maxT)
+        if (ray.ray.distanceSqToPoint(v.rig.group.position) < 12) {
+          const seat = v.cabinHit(ray)
+          if (seat) {
+            best = {type:'occupant', t:seat.t, v, seat}
+            continue
+          }
+        }
+      }
       const sy = Math.sin(v.yaw)
       const cy = Math.cos(v.yaw)
       for (const off of v.offsets) {

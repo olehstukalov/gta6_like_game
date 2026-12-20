@@ -36,7 +36,7 @@ function tailor(parent:T.Object3D,m:T.Material,rings:Ring[],fold=.002){
   return mesh
 }
 
-function portrait(head:T.Group,skin:T.Material){
+export function portrait(head:T.Group,skin:T.Material){
   const proxy=oval(head,skin,0,.098,-.01,.082,.119,.103)
   const base='/art/luke/'
   const loader=new T.TextureLoader()

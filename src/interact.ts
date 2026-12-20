@@ -90,11 +90,16 @@ export class Interact {
     return best
   }
 
+  private nearbyCar(): Vehicle | null {
+    return this.nearestVehicle(3.2, v => !v.occupied && !this.g.isDisplay(v)
+      && (v.kind === 'traffic' ? v.kmh <= 12 : !v.ai))
+  }
+
   updateFoot(dt: number): void {
     void dt
     const g = this.g
     if (!g.input.pressed('KeyF') || g.player.dead) return
-    const v = this.nearestVehicle(3.2, (c) => !c.ai && !c.occupied && !g.isDisplay(c))
+    const v = this.nearbyCar()
     if (v) {
       this.tryEnter(v)
       return
@@ -123,6 +128,20 @@ export class Interact {
         return
       }
     }
+    if (v.kind === 'traffic' && !v.stolen) {
+      const traffic = g.ambient.traffic
+      const index = traffic.findIndex(driver => driver.v === v)
+      if (index >= 0) traffic.splice(index, 1)
+      v.ai = false
+      v.stolen = true
+      v.braking = false
+      g.police.raise(1, 'Car theft')
+    }
+    if (v.kind === 'tank' && !v.stolen) {
+      v.stolen = true
+      g.police.raise(3, 'Tank stolen')
+    }
+    if (v.kind === 'tank') g.ui.toast('Tank: W/S drive, A/D turn, Left/Right arrows turret, click to fire', 'info')
     g.enterVehicle(v)
     if (v === g.charger && v.engineDisabled) g.ui.toast('The engine is disabled. Repair it at the garage', 'bad')
   }
@@ -239,8 +258,10 @@ export class Interact {
         }
         return
       }
-      const veh = this.nearestVehicle(3.2, (v) => !v.ai && !v.occupied && !g.isDisplay(v))
-      if (veh) this.prompt.text = `F  Get in ${veh.label}`
+      const veh = this.nearbyCar()
+      if (veh) this.prompt.text = veh.kind === 'traffic' && !veh.stolen
+        ? `F  Steal ${veh.label} (alerts police)`
+        : `F  Get in ${veh.label}`
     } else if (g.testDrive) {
       this.prompt.text = null
     }

@@ -1,11 +1,13 @@
+import { markWindow, occupant } from './occupants'
 import * as THREE from 'three'
 import { CarInput, CarParams, CarState, makeParams, newCarState, setWorldVelocity, stepCar, worldVelocity } from './physics'
 import { CarRig, buildSimpleCar, buildCharger, ChargerRig } from './models_car'
 import { ColliderGrid, Push } from './colliders'
+import { buildTankRig } from './tanks'
 import { CarConfig, CarSpec, DEALER_CARS, BASE_KW, computeSpec } from './data'
 import { Surface, BOUND } from './world'
 
-export type VehicleKind = 'charger' | 'hatch' | 'sedan' | 'sport' | 'pickup' | 'patrol' | 'traffic'
+export type VehicleKind = 'charger' | 'hatch' | 'sedan' | 'sport' | 'pickup' | 'patrol' | 'traffic' | 'tank'
 
 export interface Impact {
   speed: number
@@ -33,8 +35,72 @@ export class Vehicle {
   trunkSlots: number
   body = 0
   engine = 100
-  occupied = false
-  ai = false
+  private static seatedLuke: THREE.Group | undefined
+  private npc?: THREE.Group
+  private passenger?: THREE.Group
+
+  get occupied(): boolean {
+    return Vehicle.seatedLuke?.parent === this.rig.driverSeat
+  }
+
+  set occupied(on: boolean) {
+    if (on) {
+      Vehicle.seatedLuke ??= occupant(true, false, true)
+      this.rig.driverSeat.add(Vehicle.seatedLuke)
+    } else if (this.occupied) Vehicle.seatedLuke?.removeFromParent()
+  }
+
+  get ai(): boolean {
+    return !!this.npc?.visible
+  }
+
+  set ai(on: boolean) {
+    const seat = this.rig.driverSeat
+    if (on && !this.npc) {
+      const patrol = this.kind === 'patrol'
+      this.npc = occupant(true, patrol)
+      seat.add(this.npc)
+      if (patrol || Math.random() < .4) {
+        this.passenger = occupant(false, patrol)
+        this.passenger.position.x = .8
+        seat.add(this.passenger)
+      }
+    }
+    if (this.npc) this.npc.visible = on
+    if (this.passenger) this.passenger.visible = on
+  }
+  driverDead = false
+  passengerDead = false
+
+  // Resolve the actual window and first solid surface behind it.
+  cabinHit(ray: THREE.Raycaster) {
+    this.rig.group.updateWorldMatrix(true, true)
+    const hits = ray.intersectObject(this.rig.group, true)
+    const glass = hits[0]
+    if (!glass?.object.userData.windowPane || !glass.face) return null
+    for (const hit of hits.slice(1)) {
+      if (hit.object === glass.object) continue
+      const person = hit.object.parent
+      if (person !== this.npc && person !== this.passenger) return null
+      if (!person?.visible) continue
+      const driver = person === this.npc
+      if (driver ? this.driverDead : this.passengerDead) return null
+      return {driver, t:hit.distance, pane:glass.object as THREE.Mesh, point:glass.point, normal:glass.face.normal}
+    }
+    return null
+  }
+
+  hitOccupant(hit: NonNullable<ReturnType<Vehicle['cabinHit']>>) {
+    const person = hit.driver ? this.npc : this.passenger
+    if (!person || (hit.driver ? this.driverDead : this.passengerDead)) return
+    if (hit.driver) this.driverDead = true
+    else this.passengerDead = true
+    person.rotation.x = -.87
+    person.rotation.z = hit.driver ? .29 : -.29
+    markWindow(hit.pane, hit.point, hit.normal)
+  }
+
+  stolen = false
   radius: number
   offsets: number[]
   mass: number
@@ -59,9 +125,17 @@ export class Vehicle {
       this.trunkSlots = 4
       this.params = makeParams({ kw: 520, mass: 1760, grip: 0.62, brake100: 42, top: 286 })
       this.label = 'Charger R/T'
+    } else if (kind === 'tank') {
+      this.rig = buildTankRig(colorOverride ?? 0x69714d, 0x454e38)
+      this.trunkSlots = 0
+      this.params = makeParams({ kw: 900, mass: 42000, grip: 0.9, brake100: 70, top: 46, baseKw: 900, offroad: true })
+      this.label = 'Fort Lucena tank'
+      this.offroad = true
+      this.noDamage = true
     } else {
-      const rigKind = kind === 'traffic' ? (colorOverride && colorOverride % 2 ? 'hatch' : 'sedan') : kind
-      this.rig = buildSimpleCar(rigKind, colorOverride)
+      const rig = buildSimpleCar(kind, colorOverride)
+      if (kind === 'traffic') this.label = rig.label
+      this.rig = rig
       this.trunkSlots = 0
       if (kind === 'patrol') this.params = makeParams({ kw: 210, mass: 1700, grip: 0.7, brake100: 40, top: 215, baseKw: 210 })
       else if (kind === 'traffic') this.params = makeParams({ kw: 90, mass: 1300, grip: 0.58, brake100: 44, top: 120, baseKw: 90 })
@@ -235,6 +309,7 @@ export class Vehicle {
   }
 
   dispose(): void {
+    this.occupied = false
     this.rig.dispose()
   }
 }

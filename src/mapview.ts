@@ -150,6 +150,12 @@ export class MapView {
     ctx.fillStyle = 'rgba(16,22,28,0.78)'
     const labels: Array<[DistrictId, number, number]> = [['civic', -300, 195], ['mercado', 0, 195], ['arsenal', 300, 90], ['motor', 300, 390], ['old_port', -150, 450], ['verde', 330, -440], ['highway', -320, -165]]
     for (const [d, x, z] of labels) ctx.fillText(DISTRICT_NAMES[d].toUpperCase(), this.px(x), this.px(z))
+    ctx.fillStyle = '#495a40'
+    ctx.fillRect(this.px(260), this.px(-110), 80*s, 80*s)
+    ctx.fillStyle = '#fff3d0'
+    ctx.font = 'bold 16px system-ui'
+    ctx.fillText('FORT', this.px(300), this.px(-70))
+    ctx.fillText('LUCENA', this.px(300), this.px(-70)+17)
     for (const site of this.g.world.sites) {
       if (site.id === 'butcher') continue
       drawIcon(ctx, site.kind, this.px(site.x), this.px(site.z), 11)

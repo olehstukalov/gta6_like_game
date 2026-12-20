@@ -1,3 +1,4 @@
+import * as THREE from 'three'
 import type { Game } from './game'
 import { Vehicle } from './vehicle'
 import { CarInput } from './physics'
@@ -12,6 +13,48 @@ interface PCar {
   age: number
 }
 
+interface Heli {
+  mesh: THREE.Group
+  rotor: THREE.Object3D
+  tail: THREE.Object3D
+  light: THREE.SpotLight
+  angle: number
+  radius: number
+}
+
+function makeHeli(): Heli {
+  const mesh = new THREE.Group()
+  const body = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.5, metalness: 0.4 })
+  const glass = new THREE.MeshStandardMaterial({ color: 0x20303c, roughness: 0.1, metalness: 0.8 })
+  const fus = new THREE.Mesh(new THREE.SphereGeometry(1.5, 14, 10), body)
+  fus.scale.set(1, 0.9, 1.7)
+  const cab = new THREE.Mesh(new THREE.SphereGeometry(1.2, 12, 8), glass)
+  cab.scale.set(0.95, 0.8, 1.2)
+  cab.position.set(0, 0.2, -1.4)
+  const boom = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 5.5), body)
+  boom.position.set(0, 0.3, 4.2)
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.3, 0.8), body)
+  fin.position.set(0, 0.9, 6.7)
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.2, 0.18), body)
+  tail.position.set(0.2, 0.9, 6.7)
+  const rotor = new THREE.Group()
+  rotor.position.y = 1.7
+  for (let i = 0; i < 2; i++) {
+    const b = new THREE.Mesh(new THREE.BoxGeometry(13, 0.05, 0.35), body)
+    b.rotation.y = i * Math.PI / 2
+    rotor.add(b)
+  }
+  const strobe = new THREE.PointLight(0xff2020, 2, 30)
+  strobe.position.set(0, -1.4, 0)
+  const light = new THREE.SpotLight(0xdfeaff, 900, 160, 0.16, 0.5, 1.2)
+  light.position.set(0, -1.2, -1)
+  const tgt = new THREE.Object3D()
+  light.target = tgt
+  mesh.add(fus, cab, boom, fin, tail, rotor, strobe, light, tgt)
+  mesh.userData.tgt = tgt
+  return { mesh, rotor, tail, light, angle: Math.random() * 6.28, radius: 38 }
+}
+
 function wrap(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2
   while (a < -Math.PI) a += Math.PI * 2
@@ -21,6 +64,7 @@ function wrap(a: number): number {
 export class Police {
   g: Game
   cars: PCar[] = []
+  helis: Heli[] = []
   followT = 0
   unseenT = 0
   arrestT = 0
@@ -41,7 +85,7 @@ export class Police {
     if (!this.enabled) return
     const s = this.g.state
     if (level > s.heat) {
-      s.heat = Math.min(3, level)
+      s.heat = Math.min(5, level)
       this.lastReason = reason
       this.followT = 0
       this.unseenT = 0
@@ -62,6 +106,36 @@ export class Police {
   clear(): void {
     for (const c of this.cars) this.g.removeVehicle(c.v)
     this.cars = []
+    for (const h of this.helis) this.g.scene.remove(h.mesh)
+    this.helis = []
+  }
+
+  private updateHelis(dt: number, t: { x: number; z: number; vx: number; vz: number }): void {
+    const s = this.g.state
+    const wantH = s.heat >= 5 ? 2 : s.heat >= 3 ? 1 : 0
+    while (this.helis.length < wantH) {
+      const h = makeHeli()
+      h.mesh.position.set(t.x + 160, 60, t.z + 160)
+      h.angle = this.helis.length * Math.PI
+      this.g.scene.add(h.mesh)
+      this.helis.push(h)
+    }
+    while (this.helis.length > wantH) this.g.scene.remove(this.helis.pop()!.mesh)
+    for (const h of this.helis) {
+      h.angle += dt * 0.35
+      const tx = t.x + t.vx * 0.8 + Math.cos(h.angle) * h.radius
+      const tz = t.z + t.vz * 0.8 + Math.sin(h.angle) * h.radius
+      const p = h.mesh.position
+      const k = Math.min(1, dt * 1.2)
+      const ox = p.x, oz = p.z
+      p.x += (tx - p.x) * k
+      p.z += (tz - p.z) * k
+      p.y += (55 - p.y) * k
+      if (Math.hypot(p.x - ox, p.z - oz) > 0.01) h.mesh.rotation.y = Math.atan2(-(p.x - ox), -(p.z - oz)) + Math.PI
+      h.mesh.rotation.z = 0.08
+      h.rotor.rotation.y += dt * 30
+      ;(h.mesh.userData.tgt as THREE.Object3D).position.copy(h.mesh.worldToLocal(new THREE.Vector3(t.x, 0, t.z)))
+    }
   }
 
   private target(): { x: number; z: number; vx: number; vz: number; speed: number } {
@@ -111,18 +185,23 @@ export class Police {
       return
     }
     this.clearT = 0
-    const want = s.heat
+    const want = s.heat >= 4 ? 3 : Math.min(2, s.heat)
     this.spawnCool -= dt
     if (this.cars.length < want && this.spawnCool <= 0) {
       this.spawnCool = 0.4
       this.spawn(this.cars.length === 0 ? 'chase' : 'block')
     }
     const t = this.target()
+    this.updateHelis(dt, t)
     let seen = false
     let anyContact = false
     for (const c of this.cars) {
       const v = c.v
       c.age += dt
+      if (v.driverDead) {
+        v.step(dt, {throttle:0, brake:1, steer:0, handbrake:true}, surfaceAt(v.x,v.z), g.world.grid)
+        continue
+      }
       const dx = t.x - v.x
       const dz = t.z - v.z
       const dist = Math.hypot(dx, dz)
@@ -184,7 +263,7 @@ export class Police {
       }
       if (s.heat >= 3) {
         if (dist < 5 && t.speed < 9) anyContact = true
-        if (dist < 45 && !g.world.grid.segmentBlocked(v.x, v.z, t.x, t.z, 1.3)) {
+        if (!v.passengerDead && dist < 45 && !g.world.grid.segmentBlocked(v.x, v.z, t.x, t.z, 1.3)) {
           c.shootT -= dt
           if (c.shootT <= 0) {
             c.shootT = 0.9
@@ -199,6 +278,7 @@ export class Police {
         }
       }
     }
+    if (this.helis.length && !seen) seen = this.helis.some((h) => Math.hypot(h.mesh.position.x - t.x, h.mesh.position.z - t.z) < 80)
     if (seen) this.unseenT = 0
     else this.unseenT += dt
     if (s.heat === 1) {

@@ -1,3 +1,4 @@
+import { parkTanks } from './tanks'
 import * as THREE from 'three'
 import { labelTexture, makeSign } from './geom'
 import { BLOCK_HALF, CURB, DistrictId, Door, Rect4, Site, WorldCtx } from './world'
@@ -364,6 +365,78 @@ function buildMilitary(ctx: WorldCtx, i: number, j: number, id: string, name: st
   occupied[`${i},${j}`] = [[cx - 45, cz - 45, cx + 45, cz + 45]]
 }
 
+function buildBase(ctx: WorldCtx): void {
+  const { cx, cz } = ctx.blocks[7][0]
+  const olive = 0x58634c, steel = 0x343e40, sand = 0xb9ae8e, amber = 0xffbd36
+  const box = (x:number, y:number, z:number, w:number, h:number, d:number, color:number) =>
+    ctx.plain.box(cx+x, CURB+y+h/2, cz+z, w,h,d,color)
+  const solid = (x:number,z:number,w:number,h:number,d:number,color:number) => {
+    box(x,0,z,w,h,d,color)
+    ctx.grid.addBox(cx+x,cz+z,w,d,h+CURB)
+  }
+  const sign = (label:string,x:number,y:number,z:number,width:number) => {
+    const mesh = makeSign(label,width,1.35)
+    mesh.position.set(cx+x,CURB+y,cz+z)
+    ctx.extras.push(mesh)
+  }
+  ctx.road.top(cx-40,cz-40,cx+40,cz+40,CURB+.01,0xdddddd,8)
+  for (const z of [-40,40]) {
+    fenceLine(ctx,cx-40,cz+z,cx+40,cz+z,[[cx-6,cx+6]],2.6,olive)
+    for (const side of [-1,1]) {
+      if (z === 40) fence(ctx,cx+side*40,cz-40,cx+side*40,cz+40,2.6,olive)
+      solid(side*6,z,.6,5.7,.6,steel)
+      box(side*6,5.7,z,.64,.35,.64,amber)
+      box(side*4.8,.025,z/2,.12,.02,40,amber)
+      const x = side*36, t = z*.9
+      solid(x,t,3.8,8,3.8,sand)
+      box(x,8,t,6,.45,6,steel)
+      box(x,8.45,t,5,1,5,olive)
+      box(x,9.45,t,4.95,1.4,4.95,0x284552)
+      box(x,10.85,t,6.2,.36,6.2,steel)
+      box(x,11.21,t,.13,3,.13,steel)
+    }
+    box(0,4.3,z,12,1.45,.46,steel)
+    sign('FORT LUCENA   /   07',0,5,z+.25,11)
+    const reverse = makeSign('FORT LUCENA   /   07',11,1.35)
+    reverse.rotation.y = Math.PI
+    reverse.position.set(cx,CURB+5,cz+z-.25)
+    ctx.extras.push(reverse)
+  }
+  for (let z=-38; z<=38; z+=5) box(0,.026,z,.15,.02,2,0xffffff)
+  // Two open hangars with a clear apron facing the south gate.
+  for (const side of [-1,1]) {
+    const x = side*22
+    for (const dx of [-12,12]) solid(x+dx,-21,.6,9,23,olive)
+    solid(x,-32.5,24,9,.6,olive)
+    box(x,9,-21,25,.45,24,steel)
+    for (let dx=-12; dx<=12; dx+=2) box(x+dx,9.45,-21,.14,.12,24,sand)
+    box(x,6.8,-9.5,24,2.2,.65,olive)
+    sign(side<0?'HANGAR   01':'HANGAR   02',x,7.9,-9.14,10)
+    for (const dx of [-10,10]) {
+      solid(x+dx,-9.5,4,7,.6,sand)
+      for (let y=0;y<6;y++) box(x+dx,y,-9.15,3.9,.26,.12,amber)
+    }
+  }
+  solid(-24,17,23,6,12,sand)
+  box(-24,6,17,24,.6,13,olive)
+  for (let x=-33;x<=-15;x+=3) box(x,2,23.05,2,1.6,.15,steel)
+  sign('OPERATIONS',-24,4.9,23.1,10)
+  solid(-10,33,5,3.5,5,olive)
+  box(-10,1.55,33,5.05,1.3,5.05,0x294654)
+  box(-10,3.5,33,6,.25,6,steel)
+  for (const [x,z,c] of [[-25,30,olive],[-25,34,0x975139],[26,-26,sand]]) {
+    solid(x,z,11,3,3,c)
+    for (let i=-5;i<=5;i++) box(x+i,.1,z,.16,2.8,3.12,c)
+  }
+  parkTanks(ctx, cx, CURB + .01, cz)
+  const pad = new THREE.Mesh(new THREE.RingGeometry(10.5,11,48),new THREE.MeshBasicMaterial({color:0xffffff}))
+  pad.rotation.x = -Math.PI/2
+  pad.position.set(cx+22,CURB+.045,cz+15)
+  ctx.extras.push(pad)
+  for (const x of [19,25]) box(x,.025,15,1.4,.03,10,0xffffff)
+  box(22,.025,15,6,.03,1.5,0xffffff)
+}
+
 export function placeSites(ctx: WorldCtx): { occupied: Record<string, Rect4[]>; skip: Set<string> } {
   const occupied: Record<string, Rect4[]> = {}
   const skip = new Set<string>()
@@ -428,6 +501,8 @@ export function placeSites(ctx: WorldCtx): { occupied: Record<string, Rect4[]>; 
 
   buildMilitary(ctx, 6, 0, 'mil_surplus', 'Arsenal Surplus', occupied)
   buildMilitary(ctx, 8, 0, 'mil_highway', 'Highway Arms', occupied)
+  buildBase(ctx)
+  skip.add('7,0')
   skip.add('6,0')
   skip.add('8,0')
 

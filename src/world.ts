@@ -374,8 +374,52 @@ export class World {
     ctx.grid.addRect(-500, 500, 497, 520, 3)
   }
 
+  private addTower(ctx: WorldCtx, x: number, z: number, w: number, d: number, base: number, floors: number): number {
+    const style = floors % 3
+    const trim = [0xe8dfce, 0x445667, 0xb77a49][style]
+    const tint = [0xd4faff, 0xa2c2de, 0xffe6ca][style]
+    const { plain, glass } = ctx
+    const slab = (y: number, h: number, color: number, extra = 0) =>
+      plain.box(x, y + h / 2, z, w + extra, h, d + extra, color)
+    slab(base, .65, trim)
+    let y = base + .65
+    w -= 2
+    d -= 2
+    const tiers = style === 2 ? [floors - 10, 6, 4] : style === 1 ? [floors - 5, 5] : [floors]
+    for (const count of tiers) {
+      const h = count * FLOOR_H
+      glass.walls(x-w/2, y, z-d/2, x+w/2, y+h, z+d/2, tint, 14, FLOOR_H*4)
+      for (let i = 1; i < count; i += style === 0 ? 1 : 4)
+        slab(y + i * FLOOR_H, style === 0 ? .27 : .45, trim, style === 0 ? .9 : .25)
+      for (const side of [-1, 1]) {
+        const bays = style === 0 ? 1 : 4
+        for (let i = 0; i <= bays; i++) {
+          const t = i / bays - .5
+          plain.box(x+t*w, y+h/2, z+side*d/2, .44, h, .64, trim)
+          plain.box(x+side*w/2, y+h/2, z+t*d, .64, h, .44, trim)
+        }
+      }
+      y += h
+      slab(y, .85, trim, .8)
+      y += .85
+      w *= .78
+      d *= .78
+    }
+    slab(y, 3, 0x344452)
+    slab(y+3, .45, trim, .4)
+    if (style === 2) {
+      plain.box(x, y+9, z, .65, 12, .65, 0x46525b)
+      plain.box(x, y+15, z, .85, .85, .85, 0xe44427)
+    }
+    return y + 3.45
+  }
+
   private fillBlocks(ctx: WorldCtx, occupied: Record<string, Rect4[]>, skip: Set<string>): void {
     const rand = ctx.rand
+    const skyline: Record<string, number> = {
+      '2,1': 30, '3,0': 28, '3,1': 44, '3,2': 34, '4,0': 33,
+      '4,1': 53, '4,2': 39, '5,1': 37, '5,2': 26, '4,3': 24, '5,4': 31,
+    }
     const tints = [0xffffff, 0xf7ece0, 0xefe2cf, 0xfff0e0, 0xf2e6dc, 0xfbeadb]
     const roofTints = [0xffffff, 0xf3dcc8, 0xe9ccb4, 0xf8e6d6]
     const grey = [0xb7b3a8, 0xa9aeb0, 0xc2b9a0, 0x9fa6a1, 0xb9a99a]
@@ -384,6 +428,8 @@ export class World {
         const key = `${b.i},${b.j}`
         if (skip.has(key)) continue
         const occ = occupied[key] ?? []
+        // One skyline landmark per selected block, on the first free parcel.
+        let tower = skyline[key] ?? 0
         const d = b.district
         const bx0 = b.cx - 40
         const bz0 = b.cz - 40
@@ -407,14 +453,15 @@ export class World {
             else if (d === 'civic') floors = 2 + Math.floor(rand() * 2)
             else if (d === 'motor') { floors = rand() < 0.25 ? 4 : 1 + Math.floor(rand() * 2); kind = 'glass' }
             else { floors = 1 + Math.floor(rand() * 2); kind = 'plain' }
-            this.addBuilding(ctx, x0, z0, x1, z1, floors, kind, tints[Math.floor(rand() * tints.length)], roofTints[Math.floor(rand() * roofTints.length)], grey[Math.floor(rand() * grey.length)], d === 'civic' || d === 'old_port' ? 0.55 : 0.1)
+            this.addBuilding(ctx, x0, z0, x1, z1, floors, kind, tints[Math.floor(rand() * tints.length)], roofTints[Math.floor(rand() * roofTints.length)], grey[Math.floor(rand() * grey.length)], d === 'civic' || d === 'old_port' ? 0.55 : 0.1, tower)
+            tower = 0
           }
         }
       }
     }
   }
 
-  addBuilding(ctx: WorldCtx, x0: number, z0: number, x1: number, z1: number, floors: number, kind: 'facade' | 'glass' | 'plain', tint: number, roofTint: number, plainColor: number, gableProb: number): void {
+  addBuilding(ctx: WorldCtx, x0: number, z0: number, x1: number, z1: number, floors: number, kind: 'facade' | 'glass' | 'plain', tint: number, roofTint: number, plainColor: number, gableProb: number, tower = 0): void {
     const rand = ctx.rand
     const h = floors * FLOOR_H
     const y0 = CURB
@@ -425,7 +472,12 @@ export class World {
     else ctx.plain.walls(x0, y0, z0, x1, y1, z1, plainColor, 4, 4)
     const w = x1 - x0
     const d = z1 - z0
-    if (kind === 'facade' && floors <= 3 && rand() < gableProb) {
+    const gable = kind === 'facade' && floors <= 3 && rand() < gableProb
+    if (tower) {
+      // Preserve the rooftop equipment draws so adjacent parcels stay unchanged.
+      if (!gable) for (let i = 0; i < 4; i++) rand()
+      top = this.addTower(ctx, (x0+x1)/2, (z0+z1)/2, w, d, y1, tower)
+    } else if (gable) {
       const rise = Math.min(w, d) * 0.2
       ctx.roof.gable(x0, z0, x1, z1, y1, rise, roofTint, tint, 6, w >= d, ctx.plain)
       top = y1 + rise

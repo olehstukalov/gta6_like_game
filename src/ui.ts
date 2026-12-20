@@ -303,7 +303,7 @@ export class UI {
     this.last = key
     this.cash.textContent = fmtEUR(d.cash)
     this.clock.textContent = `${d.clock}  \u00b7  ${d.district}`
-    this.heat.innerHTML = d.heat > 0 ? Array.from({ length: 3 }, (_, i) => `<span class="pip${i < d.heat ? ' on' : ''}">\u2605</span>`).join('') : ''
+    this.heat.innerHTML = d.heat > 0 ? Array.from({ length: 5 }, (_, i) => `<span class="pip${i < d.heat ? ' on' : ''}">\u2605</span>`).join('') : ''
     this.heat.style.display = d.heat > 0 ? 'block' : 'none'
     this.hpTxt.textContent = `HEALTH ${Math.ceil(d.health)}`
     this.hp.style.width = `${Math.max(0, (d.health / d.maxHealth) * 100)}%`

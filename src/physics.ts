@@ -133,7 +133,7 @@ export function stepCar(p: CarParams, s: CarState, inp: CarInput, dt: number, su
   const speed = Math.abs(s.u)
 
   const maxSt = p.maxSteer / (1 + (speed / 20) * (speed / 20))
-  const inRate = 3.2 + 4.5 * (1 - clamp(speed / 45, 0, 1))
+  const inRate = inp.steer === 0 ? 11 : 3.2 + 4.5 * (1 - clamp(speed / 45, 0, 1))
   s.steerIn += (inp.steer - s.steerIn) * Math.min(1, dt * inRate)
   const target = s.steerIn * maxSt
   s.steer += (target - s.steer) * Math.min(1, dt * 12)
@@ -196,8 +196,14 @@ export function stepCar(p: CarParams, s: CarState, inp: CarInput, dt: number, su
   const fxrCap = mu * nr
   if (Math.abs(fxr) > fxrCap) fxr = Math.sign(fxr) * fxrCap
 
+  // Back off longitudinal traction only while the rear wheels need some
+  // of their friction budget for steering. Straight-line drive stays intact.
+  if (thr > 0 && !hb && fxr > 0) {
+    const demand = smooth(0, .9, speed * speed * Math.abs(sd) / (p.L * mu * G))
+    fxr = Math.min(fxr, fxrCap * (1 - .28 * demand))
+  }
   const capF = Math.sqrt(Math.max(1, (mu * nf) ** 2 - fxf * fxf))
-  const capR = Math.sqrt(Math.max(1, (mu * nr) ** 2 - fxr * fxr)) * (1 - 0.8 * hb)
+  const capR = Math.sqrt(Math.max(1, (mu * nr) ** 2 - fxr * fxr)) * (1 - .44 * hb)
 
   const vyf = s.v + p.a * s.omega
   const vxfw = s.u * cd + vyf * sd
@@ -225,7 +231,19 @@ export function stepCar(p: CarParams, s: CarState, inp: CarInput, dt: number, su
   else s.u = u1
   let vN = s.v + vdot * dt
   let wN = s.omega + wdot * dt
-  wN *= 1 - Math.min(0.5, 0.15 * dt)
+  // Damp rear-axle slip while preserving the lateral velocity of a turn.
+  // Allow a brief larger slip under hard braking or the handbrake,
+  // then recover progressively between ~7 and 15 degrees of rear slip.
+  const slide = (hb ? 1 : .62 * smooth(.6, 1, inp.brake)) * smooth(5, 14, speed)
+  const catchSlide = smooth(.13, .27, Math.abs(alphaR))
+  // A turn at speed u demands lateral acceleration u * yawRate.
+  const yawLimit = (1 + .28 * slide) * mu * G / Math.max(5, speed)
+  wN = clamp(wN, -yawLimit, yawLimit)
+  const returnRate = inp.steer === 0 ? 4.5 : 1.75 - slide + 2.8 * catchSlide
+  wN *= Math.exp(-dt * returnRate)
+  const rearSlip = vN - p.b * wN
+  const recovery = 5.2 - 3.9 * slide + 3 * catchSlide
+  vN -= rearSlip * (1 - Math.exp(-dt * recovery))
 
   const k = smooth(2.0, 6.0, speed)
   const wk = (s.u * Math.tan(delta)) / p.L

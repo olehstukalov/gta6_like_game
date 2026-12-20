@@ -1,3 +1,4 @@
+import { BloodEffects } from './blood'
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { art, hexToNum } from './art'
@@ -5,6 +6,8 @@ import { forwardOf, rightOf } from './frame'
 import { Input } from './input'
 import { UI, HudData } from './ui'
 import { AudioSys } from './audio'
+import { tankSpawns, aimTank, fireTank, updateTankFx } from './tanks'
+import { initHumanAudio, humanAudio } from './human_audio'
 import { World, districtAt, DISTRICT_NAMES, isCity, surfaceAt, zoneAt, Site } from './world'
 import { GameState, newState, loadSave, writeSave, wipeSave, cloneState, hasSave } from './state'
 import { Player } from './player'
@@ -56,6 +59,7 @@ export class Game {
   canvas: HTMLCanvasElement
   renderer: THREE.WebGLRenderer
   scene = new THREE.Scene()
+  blood = new BloodEffects(this.scene)
   camera = new THREE.PerspectiveCamera(58, 1, 0.1, 1800)
   input: Input
   ui: UI
@@ -117,7 +121,7 @@ export class Game {
   private titleCam = 0
   private noteUntil = 0
   private lastHud = ''
-  private shake = 0
+  shake = 0
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
@@ -344,6 +348,16 @@ export class Game {
     this.charger.occupied = false
     for (const o of st.owned) this.spawnOwned(o.id, o.x, o.z, o.yaw)
     this.spawnDisplays()
+    this.spawnTanks()
+    // Leave the garage driveway clear and avoid cars restored from the save.
+    const { cx, cz } = this.world.blocks[2][4]
+    const x = cx + 11, z = cz - 44.6
+    if (!this.vehicles.some(v => Math.hypot(v.x-x,v.z-z) < 5) && Math.hypot(st.pos.x-x,st.pos.z-z) > 3) {
+      const parked = new Vehicle('traffic', 0xb8392e)
+      parked.id = 'parked:port'
+      parked.place(x,z,-Math.PI/2)
+      this.addVehicle(parked)
+    }
     const p = this.player
     p.dead = false
     p.rig.setDead(false)
@@ -358,6 +372,7 @@ export class Game {
     this.deer.away = { low: 0, ridge: 0, cedar: 0 }
     this.deer.spawnAll()
     this.ambient.clear()
+    this.blood.clear()
     this.combat.cancelReload()
     this.interact.reset()
     this.doorHour = -1
@@ -366,6 +381,15 @@ export class Game {
   }
 
   private displayCars: Vehicle[] = []
+
+  spawnTanks(): void {
+    for (const t of tankSpawns) {
+      const v = new Vehicle('tank', t.paint)
+      v.id = `tank:${Math.round(t.x)}:${Math.round(t.z)}`
+      v.place(t.x, t.z, t.yaw)
+      this.addVehicle(v)
+    }
+  }
 
   spawnDisplays(): void {
     for (const v of this.displayCars) this.removeVehicle(v)
@@ -412,6 +436,7 @@ export class Game {
 
   beginPlay(): void {
     this.audio.init()
+    if (this.audio.ctx && this.audio.master) initHumanAudio(this.audio.ctx, this.audio.master)
     if (this.title) {
       this.title.remove()
       this.title = null
@@ -579,6 +604,7 @@ export class Game {
 
   tick(dt: number): void {
     this.titleCam += dt
+    if (this.mode === 'play' || this.mode === 'dead') this.blood.update(dt)
     if (this.mode === 'play') this.simulate(dt)
     else if (this.mode === 'garage') {
       this.garage.update(dt)
@@ -643,6 +669,7 @@ export class Game {
     if (this.testDrive) this.updateTestDrive(dt)
     this.aimUpdate()
     this.combat.update(dt)
+    updateTankFx(this, dt)
     this.deer.update(dt)
     this.ambient.update(dt)
     this.police.update(dt)
@@ -777,6 +804,10 @@ export class Game {
     if (v.engineDisabled) {
       car.throttle = 0
       car.brake = Math.max(car.brake, 0.3)
+    }
+    if (v.kind === 'tank') {
+      aimTank(v, dt, (inp.down('ArrowLeft') ? 1 : 0) - (inp.down('ArrowRight') ? 1 : 0))
+      if (inp.mousePressed(0) || inp.pressed('KeyG')) fireTank(this, v)
     }
     const sf = surfaceAt(v.x, v.z)
     const imp = v.step(dt, car, sf, this.world.grid)
@@ -1044,6 +1075,7 @@ export class Game {
     const p = this.player
     p.dead = true
     p.rig.setDead(true)
+    this.blood.spawn(p.rig.root)
     p.rig.group.visible = true
     if (this.occupied) {
       this.occupied.occupied = false

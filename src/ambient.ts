@@ -98,12 +98,13 @@ export class Ambient {
     this.peds.splice(i, 1)
   }
 
-  shootPed(p: Ped): void {
+  downPed(p: Ped, scareRadius = 45): void {
     if (p.down) return
     p.down = true
     p.downT = 0
     p.rig.fall()
-    this.scare(p.x, p.z, 45)
+    this.g.blood.spawn(p.rig.group)
+    this.scare(p.x, p.z, scareRadius)
   }
 
   scare(x: number, z: number, r: number): void {
@@ -212,10 +213,7 @@ export class Ambient {
           const dist = Math.hypot(dx, dz)
           if (dist < v.radius + 0.4) {
             if (v.occupied && sv > 40 / 3.6) {
-              p.down = true
-              p.downT = 0
-              p.rig.fall()
-              this.scare(p.x, p.z, 40)
+              this.downPed(p, 40)
               g.police.raise(1, 'pedestrian struck')
               g.ui.toast('You hit a pedestrian', 'bad')
             } else if (v.occupied) {
@@ -243,7 +241,7 @@ export class Ambient {
       t.hold = Math.max(0, t.hold - dt)
       const fwdX = -Math.sin(s.yaw)
       const fwdZ = -Math.cos(s.yaw)
-      let blocked = t.hold > 0
+      let blocked = v.driverDead || t.hold > 0
       if (!blocked) {
         const look = 6 + t.speed * 1.3
         const check = (ox: number, oz: number, rr: number): boolean => {
@@ -283,7 +281,7 @@ export class Ambient {
       s.ax = 0
       v.braking = blocked && t.speed > 0.5
       v.lightsOn = g.isNight
-      if (!t.highway) this.maybeTurn(t)
+      if (!t.highway && !v.driverDead) this.maybeTurn(t)
       else if ((t.dir > 0 && s.x > 480) || (t.dir < 0 && s.x < -480)) this.removeCar(i)
       const col = g.world.grid.pushOut(s.x, s.z, 1, TMP)
       if (col.hit) {
