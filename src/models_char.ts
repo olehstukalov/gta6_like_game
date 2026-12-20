@@ -2,38 +2,7 @@ import * as THREE from 'three'
 import { art } from './art'
 import { DeerRole, WeaponId } from './data'
 
-type Rect = [number, number, number, number]
-
-function remapBox(g: THREE.BoxGeometry, rects: Rect[]): void {
-  const uv = g.attributes.uv as THREE.BufferAttribute
-  for (let f = 0; f < 6; f++) {
-    const [u0, v0, u1, v1] = rects[Math.min(f, rects.length - 1)]
-    for (let i = 0; i < 4; i++) {
-      const idx = f * 4 + i
-      uv.setXY(idx, u0 + uv.getX(idx) * (u1 - u0), v0 + uv.getY(idx) * (v1 - v0))
-    }
-  }
-}
-
-const SHIRT: Rect = [0.495, 0.575, 0.565, 0.79]
-const JACKET: Rect = [0.36, 0.56, 0.47, 0.79]
-const SLEEVE: Rect = [0.355, 0.5, 0.385, 0.74]
-const JEANS: Rect = [0.43, 0.16, 0.58, 0.47]
-const BOOTS: Rect = [0.54, 0.04, 0.64, 0.1]
-const FACE: Rect = [0.468, 0.845, 0.582, 0.975]
-const HAIR: Rect = [0.49, 0.93, 0.56, 0.975]
-
-function lukeMat(fallback: number): THREE.MeshStandardMaterial {
-  return art.material('luke', fallback, { roughness: 0.9, alphaTest: 0.4 })
-}
-
-function part(w: number, h: number, d: number, mat: THREE.Material, rects?: Rect[]): THREE.Mesh {
-  const g = new THREE.BoxGeometry(w, h, d)
-  if (rects) remapBox(g, rects)
-  const m = new THREE.Mesh(g, mat)
-  m.castShadow = true
-  return m
-}
+import { dressLuke } from './luke'
 
 export interface LukeRig {
   group: THREE.Group
@@ -50,86 +19,10 @@ export function buildLuke(): LukeRig {
   const group = new THREE.Group()
   const root = new THREE.Group()
   group.add(root)
-  const shirtM = lukeMat(0xd9cdb5)
-  const jacketM = lukeMat(0x3f5873)
-  const jeansM = lukeMat(0x37383a)
-  const bootM = lukeMat(0x6a4630)
-  const faceM = lukeMat(0xd2a07a)
-  const sneakM = new THREE.MeshStandardMaterial({ color: 0x2b2d31, roughness: 0.8 })
-  const capM = new THREE.MeshStandardMaterial({ color: 0x8c7a4a, roughness: 0.9 })
-
   const hips = new THREE.Group()
-  hips.position.y = 0.95
+  hips.position.y = .95
   root.add(hips)
-
-  const legs: THREE.Group[] = []
-  const boots: THREE.Mesh[] = []
-  const sneaks: THREE.Mesh[] = []
-  for (const sx of [-1, 1]) {
-    const leg = new THREE.Group()
-    leg.position.set(sx * 0.11, 0, 0)
-    const l = part(0.19, 0.84, 0.22, jeansM, [JEANS])
-    l.position.y = -0.42
-    leg.add(l)
-    const sn = part(0.2, 0.12, 0.34, sneakM)
-    sn.position.set(0, -0.9, -0.05)
-    const bt = part(0.21, 0.2, 0.34, bootM, [BOOTS])
-    bt.position.set(0, -0.86, -0.05)
-    bt.visible = false
-    leg.add(sn, bt)
-    boots.push(bt)
-    sneaks.push(sn)
-    hips.add(leg)
-    legs.push(leg)
-  }
-
-  const torsoPivot = new THREE.Group()
-  torsoPivot.position.y = 0.02
-  hips.add(torsoPivot)
-  const shirt = part(0.46, 0.6, 0.26, shirtM, [SHIRT, SHIRT, SHIRT, SHIRT, SHIRT, SHIRT])
-  shirt.position.y = 0.32
-  const jacket = part(0.5, 0.62, 0.3, jacketM, [JACKET, JACKET, JACKET, JACKET, JACKET, JACKET])
-  jacket.position.y = 0.32
-  jacket.visible = false
-  torsoPivot.add(shirt, jacket)
-
-  const head = new THREE.Group()
-  head.position.y = 0.76
-  const headBox = part(0.2, 0.24, 0.22, faceM, [HAIR, HAIR, HAIR, HAIR, HAIR, FACE])
-  headBox.position.y = 0.12
-  head.add(headBox)
-  const hairTop = part(0.215, 0.07, 0.235, new THREE.MeshStandardMaterial({ color: 0x2b1d14, roughness: 1 }))
-  hairTop.position.set(0, 0.255, 0.005)
-  head.add(hairTop)
-  const cap = new THREE.Group()
-  const capTop = part(0.23, 0.09, 0.25, capM)
-  capTop.position.y = 0.27
-  const brim = part(0.2, 0.025, 0.16, capM)
-  brim.position.set(0, 0.24, -0.17)
-  cap.add(capTop, brim)
-  cap.visible = false
-  head.add(cap)
-  torsoPivot.add(head)
-
-  const arms: THREE.Group[] = []
-  const sleeves: THREE.Mesh[] = []
-  const sleeveShirts: THREE.Mesh[] = []
-  for (const sx of [-1, 1]) {
-    const arm = new THREE.Group()
-    arm.position.set(sx * 0.3, 0.58, 0)
-    const sh = part(0.12, 0.3, 0.13, shirtM, [SHIRT])
-    sh.position.y = -0.15
-    const sl = part(0.14, 0.52, 0.15, jacketM, [SLEEVE])
-    sl.position.y = -0.26
-    sl.visible = false
-    const fore = part(0.1, 0.3, 0.11, skinMat)
-    fore.position.y = -0.46
-    arm.add(sh, sl, fore)
-    sleeves.push(sl)
-    sleeveShirts.push(sh)
-    torsoPivot.add(arm)
-    arms.push(arm)
-  }
+  const {elbows,legs,arms,boots,sneaks,sleeves,sleeveShirts,shirt,jacket,head,cap,torsoPivot} = dressLuke(hips)
 
   const weapon = new THREE.Group()
   weapon.position.set(0.02, 0.4, -0.12)
@@ -156,14 +49,15 @@ export function buildLuke(): LukeRig {
       hips.position.y = 0.95 - crouchBlend * 0.32 + Math.abs(Math.sin(t)) * 0.02 * Math.min(1, speed)
       torsoPivot.rotation.x = crouchBlend * 0.35 - (o.sprint ? 0.12 : 0)
       const swing = Math.sin(t) * sw * 0.9
-      const raise = 1.25 * armedBlend + 0.2 * aimBlend
-      arms[0].rotation.x = o.carrying ? 0.9 : armedBlend > 0.05 ? raise + 0.1 : -swing
-      arms[1].rotation.x = o.carrying ? 0.9 : armedBlend > 0.05 ? raise + 0.35 : swing
-      arms[0].rotation.z = armedBlend > 0.05 ? -0.15 : -0.05
-      arms[1].rotation.z = armedBlend > 0.05 ? 0.55 : 0.05
+      const hold = o.carrying ? 0 : armedBlend
+      const lift = o.carrying ? .9 : 0
+      arms[0].rotation.set(lift - swing*(1-hold) + hold*(.79+.31*aimBlend), -.49*hold, -.075+.38*hold, 'YXZ')
+      arms[1].rotation.set(lift + swing*(1-hold) + hold*(.12+.32*aimBlend), .22*hold, .075, 'YXZ')
+      elbows[0].rotation.x = .085 + hold*(.88 + o.pitch*.48)
+      elbows[1].rotation.x = .085 + hold*(1.85 + o.pitch*.48)
       head.rotation.x = Math.max(-0.5, Math.min(0.5, o.pitch)) * 0.8
       weapon.rotation.x = armedBlend > 0.05 ? o.pitch * 0.6 : 0
-      weapon.position.set(0.1 - aimBlend * 0.04, 0.5 + aimBlend * 0.05, -0.12)
+      weapon.position.set(0.147 - aimBlend * 0.025, 0.41 + aimBlend * 0.105, -0.32)
     },
     setClothes(c) {
       shirt.visible = !c.torso

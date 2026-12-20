@@ -3,7 +3,7 @@ import type { Game } from './game'
 import { forwardOf, rightOf } from './frame'
 import { LukeRig, buildLuke } from './models_char'
 import { Push } from './colliders'
-import { BOUND } from './world'
+import { BOUND, CURB } from './world'
 
 const tmp: Push = { x: 0, z: 0, nx: 0, nz: 0, hit: false, depth: 0, col: null }
 const f = new THREE.Vector3()
@@ -169,7 +169,9 @@ export class Player {
 
   sync(dt = 0): void {
     const grp = this.rig.group
-    grp.position.set(this.x, 0, this.z)
+    const [x0,z0,x1,z1] = this.g.world.garage.rect
+    const inGarage = this.x >= x0 && this.x <= x1 && this.z >= z0 && this.z <= z1
+    grp.position.set(this.x, inGarage ? CURB + .04 : 0, this.z)
     grp.rotation.y = this.yaw
     const g = this.g
     this.rig.update(dt, this.moveSpeed, {
