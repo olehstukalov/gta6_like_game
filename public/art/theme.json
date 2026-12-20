@@ -1,0 +1,23 @@
+{
+  "skyTop": "#8ec6ea",
+  "skyHorizon": "#f2d2a6",
+  "fog": "#c5d4de",
+  "sun": "#fff1cc",
+  "hemiSky": "#cfe6f5",
+  "hemiGround": "#6d8a4e",
+  "exposure": 1.05,
+  "textures": {
+    "road": "/art/road.png",
+    "sidewalk": "/art/sidewalk.png",
+    "facade": "/art/facade.png",
+    "glass": "/art/glass.png",
+    "roof": "/art/roof.png",
+    "grass": "/art/grass.png",
+    "forest": "/art/forest.png",
+    "dirt": "/art/dirt.png",
+    "charger": "/art/charger.png",
+    "deer": "/art/deer.png",
+    "luke": "/art/luke.png",
+    "hud": "/art/hud.png"
+  }
+}
