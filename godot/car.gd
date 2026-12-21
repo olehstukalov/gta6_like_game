@@ -8,6 +8,7 @@ var model: Node3D
 var spins: Array[Node3D] = []
 var pivots: Array[Node3D] = []
 var door_pivot: Node3D
+var door_mat: StandardMaterial3D
 var door_open := 0.0          # 0 closed .. 1 fully open
 var door_target := 0.0
 var vel := Vector3.ZERO       # world-space velocity (xz)
@@ -18,6 +19,9 @@ var mass := 1760.0
 var top_ms := 79.4
 var wheelbase := 2.97
 var cdA := 1.44
+var grip_mul := 1.0
+var brake_decel := 11.0
+var paint_mats: Array[StandardMaterial3D] = []
 
 func setup(kind: String) -> void:
 	data = JSON.parse_string(FileAccess.get_file_as_string("res://cars/%s.json" % kind))
@@ -39,7 +43,35 @@ func setup(kind: String) -> void:
 	cs.shape = box
 	cs.position = Vector3(0, 0.65, 0)
 	add_child(cs)
+	_find_paint()
 	_build_door()
+
+func _find_paint() -> void:
+	for n in model.find_children("*", "MeshInstance3D", true, false):
+		var mi := n as MeshInstance3D
+		for i in mi.mesh.get_surface_count():
+			var m := mi.mesh.surface_get_material(i)
+			if m is StandardMaterial3D:
+				var c := (m as StandardMaterial3D).albedo_color
+				if abs(c.r - 0.051) < 0.01 and abs(c.g - 0.055) < 0.01 and abs(c.b - 0.0706) < 0.01:
+					var dm := m.duplicate() as StandardMaterial3D
+					mi.mesh.surface_set_material(i, dm)
+					paint_mats.append(dm)
+
+func set_paint(c: Color) -> void:
+	for m in paint_mats:
+		m.albedo_color = c
+	if door_mat != null:
+		door_mat.albedo_color = c
+
+func set_spec(new_kw: float, new_mass: float, new_top_ms: float, new_grip: float, brake100: float) -> void:
+	kw = new_kw
+	mass = new_mass
+	top_ms = new_top_ms
+	grip_mul = new_grip / 0.62
+	brake_decel = 11.0 * 42.0 / brake100
+	var froll := 0.015 * mass * 9.81
+	cdA = max(0.3, (0.85 * kw * 1000.0 / top_ms - froll) / (0.6125 * top_ms * top_ms))
 
 func _build_door() -> void:
 	var seat: Array = data["driverSeat"]
@@ -54,10 +86,11 @@ func _build_door() -> void:
 	mi.mesh = b
 	mi.position = Vector3(-0.03, 0.85, 0.575)
 	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.03, 0.03, 0.035)
-	m.metallic = 0.7
-	m.roughness = 0.25
+	m.albedo_color = Color(0.051, 0.055, 0.0706)
+	m.metallic = 0.28
+	m.roughness = 0.22
 	mi.material_override = m
+	door_mat = m
 	door_pivot.add_child(mi)
 	var handle := MeshInstance3D.new()
 	var hb := BoxMesh.new()
@@ -105,13 +138,13 @@ func _physics_process(dt: float) -> void:
 	var a := 0.0
 	if thr > 0.0:
 		if vf < -0.5:
-			a = -11.0
+			a = -brake_decel
 		else:
 			var p := kw * 1000.0 * 0.85
 			a = min(p / (mass * max(vf, 6.0)), 7.6) * thr
 	elif brk > 0.0:
 		if vf > 0.5:
-			a = -11.0 * brk
+			a = -brake_decel * brk
 		else:
 			a = -min(kw * 1000.0 * 0.5 / (mass * max(abs(vf), 6.0)), 4.5) * brk   # reverse
 	var drag: float = 0.5 * 1.225 * cdA * vf * abs(vf) / mass + 0.015 * 9.81 * sign(vf)
@@ -130,7 +163,7 @@ func _physics_process(dt: float) -> void:
 	var yaw_rate := vf / wheelbase * tan(steer)
 	rotation.y += yaw_rate * dt
 	# lateral slip decays; handbrake lets the rear step out a little
-	var grip := 1.4 if hand else 9.0
+	var grip := (1.4 if hand else 9.0) * grip_mul
 	vl = move_toward(vl, 0.0, grip * max(abs(vl), 1.0) * dt)
 	fwd = forward()
 	right = global_transform.basis.x

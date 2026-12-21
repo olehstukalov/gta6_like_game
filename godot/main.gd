@@ -15,12 +15,28 @@ var yaw := 0.0
 var pitch := -0.25
 var cam_dist := 5.5
 var cam_dist_override := 0.0
+var hud_layer: CanvasLayer
 var hud_cash: Label
 var hud_place: Label
 var hud_hint: Label
 var toast: Label
 var toast_t := 0.0
 var near_site: Dictionary = {}
+# --- economy / shops / garage ---
+var gdata: Dictionary
+var menu: GameMenu
+var menu_open := false
+var menu_orbit := false
+var perf: Dictionary = {}              # slot -> part id
+var paint_id := "black"
+var bandages := 0
+var items: Dictionary = {}             # misc owned items
+var weapons_owned: Array = ["rifle"]
+var ammo_marksman := 0
+var boost_t := 0.0
+var orbit_a := 0.0
+const SAVE_PATH := "user://save.json"
+
 # --- hunting ---
 const HERDS := {
 	"low": ["doe", "doe", "doe", "doe", "young", "young", "doe", "young"],
@@ -53,6 +69,8 @@ var hud_speed: Label
 var luke_shape: CollisionShape3D
 var selftest := false
 var hunttest := false
+var shoptest := false
+var debug_menu := ""
 var at_deer := false
 var tick := 0
 var last_mouse_ms := 0
@@ -72,6 +90,10 @@ func _ready() -> void:
 			start_override = Vector3(float(p[0]), 0.1, float(p[1]))
 		elif a == "--atdeer":
 			at_deer = true
+		elif a.begins_with("--menu="):
+			debug_menu = a.substr(7)
+		elif a == "--shoptest":
+			shoptest = true
 		elif a == "--hunttest":
 			hunttest = true
 		elif a == "--selftest":
@@ -83,6 +105,7 @@ func _ready() -> void:
 		elif a.begins_with("--yaw="):
 			yaw_override = float(a.substr(6))
 	world_data = JSON.parse_string(FileAccess.get_file_as_string("res://world/world.json"))
+	gdata = JSON.parse_string(FileAccess.get_file_as_string("res://world/data.json"))
 	_environment()
 	_city()
 	_colliders()
@@ -95,6 +118,16 @@ func _ready() -> void:
 		luke.position = dd.global_position + Vector3(0, 0, 5)
 		yaw = 0.0
 	_hud(driver)
+	menu = GameMenu.new()
+	hud_layer.add_child(menu)
+	_load_game()
+	_apply_car()
+	if debug_menu == "garage":
+		paint_id = "red"
+		_apply_car()
+		_open_site(_site_by_id("garage"))
+	elif debug_menu == "shop":
+		_open_site(_site_by_id("shop_port"))
 	if shot_path == "":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
@@ -258,6 +291,7 @@ func _part(parent: Node, mesh: Mesh, pos: Vector3, scale: Vector3, mat: Material
 func _hud(driver: String) -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
+	hud_layer = layer
 	hud_cash = _label(layer, Vector2(20, 16), 28)
 	hud_place = _label(layer, Vector2(20, 54), 18)
 	hud_speed = _label(layer, Vector2(1100, 640), 34)
@@ -298,6 +332,34 @@ func _unhandled_input(ev: InputEvent) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	elif ev is InputEventMouseButton and ev.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _shoptest_step() -> void:
+	tick += 1
+	if tick == 5:
+		var sp0 := _spec()
+		print("TEST base spec ", sp0, " car kw=", car.kw, " cdA=", snappedf(car.cdA, 0.01))
+		for p in gdata["perf"]:
+			if p["id"] == "stage1":
+				perf["forced"] = "stage1"
+		paint_id = "red"
+		_apply_car()
+		var sp1 := _spec()
+		print("TEST stage1 spec ", sp1, " car kw=", car.kw, " top=", snappedf(car.top_ms * 3.6, 1.0), " paint mats=", car.paint_mats.size())
+		cash -= 4500
+		_menu("t", _garage_rows)
+		print("TEST garage rows=", menu.list.get_child_count(), " footer=", menu.foot_l.text)
+		menu.close_menu()
+		_save_game()
+		var f := FileAccess.get_file_as_string(SAVE_PATH)
+		print("TEST save ", f.substr(0, 90))
+		var site: Dictionary = _site_by_id("coffee_port")
+		_menu("c", _coffee_rows.bind(false))
+		print("TEST coffee rows=", menu.list.get_child_count())
+		menu.close_menu()
+		_menu("m", _military_rows)
+		print("TEST military rows=", menu.list.get_child_count())
+		menu.close_menu()
+		get_tree().quit()
 
 func _hunttest_step() -> void:
 	tick += 1
@@ -381,6 +443,12 @@ func _selftest_step() -> void:
 			get_tree().quit()
 
 func _physics_process(dt: float) -> void:
+	if menu_open:
+		_menu_frame(dt)
+		return
+	boost_t = max(0.0, boost_t - dt)
+	if shoptest:
+		_shoptest_step()
 	if hunttest:
 		_hunttest_step()
 	if selftest:
@@ -401,7 +469,7 @@ func _foot(dt: float) -> void:
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var wish := (right * dir.x + fwd * -dir.y)
-	var speed := RUN if Input.is_action_pressed("sprint") else WALK
+	var speed := (RUN + (1.5 if boost_t > 0.0 else 0.0)) if Input.is_action_pressed("sprint") else WALK
 	luke.velocity.x = wish.x * speed
 	luke.velocity.z = wish.z * speed
 	if luke.is_on_floor():
@@ -453,6 +521,7 @@ func _sell_all() -> void:
 		say("Butcher: bring me carcasses (hunt deer in the forest zones)")
 		return
 	cash += total
+	_save_game()
 	say("Butcher paid %s EUR for %d carcass%s" % [_fmt(total), count, "" if count == 1 else "es"])
 
 func _load_trunk() -> void:
@@ -647,7 +716,7 @@ func _site_logic() -> void:
 		if _butcher_near():
 			hud_hint.text = "E - sell carcasses to the butcher"
 		elif Input.is_action_just_pressed("interact") and harvest_target == null:
-			say("%s (%s) — interiors and shopping come in the next iteration" % [near_site["name"], near_site["kind"]])
+			_open_site(near_site)
 
 func _hud_update(dt: float) -> void:
 	hud_cash.text = "%s EUR" % _fmt(cash)
@@ -689,3 +758,204 @@ func _fmt(n: int) -> String:
 			out += " "
 		out += s[i]
 	return out
+
+
+# ------------------------------------------------------------------ economy, shops, garage, save
+
+func _price(n: int) -> String:
+	return "%s EUR" % _fmt(n)
+
+func _spend(n: int) -> bool:
+	if cash < n:
+		say("Not enough cash (%s EUR needed)" % _fmt(n))
+		return false
+	cash -= n
+	_save_game()
+	return true
+
+func _open_site(site: Dictionary) -> void:
+	match str(site["kind"]):
+		"garage":
+			if Vector2(luke.position.x - car.position.x, luke.position.z - car.position.z).length() > 14.0:
+				say("Bring the Charger to the garage bay first")
+				return
+			_menu("%s" % site["name"], _garage_rows, true)
+		"coffee":
+			_menu(site["name"], _coffee_rows.bind(false))
+		"school":
+			_menu(site["name"] + " - cafeteria", _coffee_rows.bind(true))
+		"shop":
+			_menu(site["name"], _shop_rows)
+		"military":
+			_menu(site["name"], _military_rows)
+		"dealer":
+			_menu(site["name"], _dealer_rows)
+		"butcher":
+			_sell_all()
+		_:
+			say("%s" % site["name"])
+
+func _menu(title: String, builder: Callable, orbit := false) -> void:
+	menu_open = true
+	menu_orbit = orbit
+	luke.velocity = Vector3.ZERO
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	menu.open_menu(title, builder, _menu_closed)
+
+func _menu_closed() -> void:
+	menu_open = false
+	menu_orbit = false
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if shot_path == "" else Input.MOUSE_MODE_VISIBLE
+	_save_game()
+
+func _menu_frame(dt: float) -> void:
+	if menu_orbit:
+		orbit_a += dt * 0.5
+		cam_pivot.position = car.position + Vector3(0, 0.9, 0)
+		cam_pivot.rotation = Vector3(-0.18, orbit_a, 0)
+		cam.position = Vector3(0, 0, 8.0)
+	_hud_update(dt)
+	if Input.is_key_pressed(KEY_ESCAPE):
+		menu.close_menu()
+
+func _coffee_rows(cafeteria: bool) -> Dictionary:
+	var rows: Array = []
+	var list: Array = [gdata["cafeteria"]] if cafeteria else gdata["coffee"]
+	for c in list:
+		rows.append({"text": "%s   %s   - %s" % [c["label"], _price(int(c["price"])), c["note"]], "disabled": cash < int(c["price"]),
+			"act": func() -> void:
+				if _spend(int(c["price"])):
+					boost_t = 90.0
+					say("%s: sprint boost for 90 s" % c["label"])})
+	return {"rows": rows, "footer": "Cash: %s" % _price(cash)}
+
+func _shop_rows() -> Dictionary:
+	var rows: Array = []
+	for it in gdata["shop"]:
+		var owned := ""
+		if it["id"] == "bandage":
+			owned = "  (have %d)" % bandages
+		elif items.has(it["id"]):
+			owned = "  (owned)"
+		rows.append({"text": "%s   %s%s   - %s" % [it["label"], _price(int(it["price"])), owned, it["note"]],
+			"disabled": cash < int(it["price"]) or (it["id"] != "bandage" and items.has(it["id"])),
+			"act": func() -> void:
+				if _spend(int(it["price"])):
+					if it["id"] == "bandage":
+						bandages = min(5, bandages + 1)
+					else:
+						items[it["id"]] = true
+					say("Bought %s" % it["label"])})
+	return {"rows": rows, "footer": "Cash: %s" % _price(cash)}
+
+func _military_rows() -> Dictionary:
+	var rows: Array = []
+	for it in gdata["military"]:
+		var id: String = it["id"]
+		var owned := id in weapons_owned or items.has(id)
+		var is_wep := id in ["scout", "heavy", "shotgun", "pistol"]
+		rows.append({"text": "%s   %s%s   - %s" % [it["label"], _price(int(it["price"])), "  (owned)" if owned and id not in ["ammo_h", "ammo_m"] else "", it["note"]],
+			"disabled": cash < int(it["price"]) or (owned and id not in ["ammo_h", "ammo_m"]),
+			"act": func() -> void:
+				if not _spend(int(it["price"])):
+					return
+				match id:
+					"ammo_h":
+						ammo_reserve += 20
+					"ammo_m":
+						ammo_marksman += 10
+					_:
+						if is_wep:
+							weapons_owned.append(id)
+						else:
+							items[id] = true
+				say("Bought %s" % it["label"])})
+	return {"rows": rows, "footer": "Cash: %s   Hunting ammo: %d   (weapons other than the rifle arrive in a later build)" % [_price(cash), ammo_reserve]}
+
+func _dealer_rows() -> Dictionary:
+	var rows: Array = []
+	for d in gdata["dealers"]:
+		rows.append({"text": "%s   %s   - %s" % [d["label"], _price(int(d["price"])), d["role"]], "disabled": true})
+	return {"rows": rows, "footer": "Test drives and purchases arrive in a later build. Cash: %s" % _price(cash)}
+
+func _spec() -> Dictionary:
+	var kwv := 520.0
+	var mass := 1760.0
+	var grip := 0.62
+	var brake := 42.0
+	var top := 286.0
+	var gearbox := false
+	for slot in perf:
+		for p in gdata["perf"]:
+			if p["id"] == perf[slot]:
+				kwv += float(p.get("kw", 0.0))
+				mass += float(p.get("kg", 0.0))
+				grip += float(p.get("grip", 0.0))
+				brake += float(p.get("brake", 0.0))
+				if p["id"] == "race_gearbox":
+					gearbox = true
+					top += float(p.get("top", 0.0))
+	if not gearbox:
+		top = 286.0 + (kwv - 520.0) / 10.0 * 0.4
+	return {"kw": kwv, "mass": mass, "grip": min(0.95, grip), "brake": brake, "top": top}
+
+func _apply_car() -> void:
+	var sp := _spec()
+	car.set_spec(sp["kw"], sp["mass"], sp["top"] / 3.6, sp["grip"], sp["brake"])
+	for pc in gdata["paint"]:
+		if pc["id"] == paint_id:
+			car.set_paint(Color.hex((int(pc["hex"]) << 8) | 0xff))
+
+func _garage_rows() -> Dictionary:
+	var rows: Array = []
+	var sp := _spec()
+	rows.append({"header": "Performance"})
+	var last_slot := ""
+	for p in gdata["perf"]:
+		var slot: String = p["slot"]
+		if slot != last_slot:
+			rows.append({"header": "   " + str(p["slotLabel"])})
+			last_slot = slot
+		var installed: bool = perf.get(slot, "") == p["id"]
+		rows.append({"text": "%s   %s%s   - %s" % [p["label"], _price(int(p["price"])), "  [installed]" if installed else "", p["note"]],
+			"disabled": installed or cash < int(p["price"]),
+			"act": func() -> void:
+				if _spend(int(p["price"])):
+					perf[slot] = p["id"]
+					_apply_car()
+					say("Installed %s" % p["label"])})
+	rows.append({"header": "Paint"})
+	for pc in gdata["paint"]:
+		var is_cur: bool = paint_id == pc["id"]
+		rows.append({"text": "%s   %s%s" % [pc["label"], _price(400), "  [current]" if is_cur else ""],
+			"disabled": is_cur or cash < 400,
+			"act": func() -> void:
+				if _spend(400):
+					paint_id = pc["id"]
+					_apply_car()})
+	var zero_100: float = 3.69 * 520.0 / sp["kw"] * sp["mass"] / 1760.0
+	return {"rows": rows, "footer": "Cash: %s   |   %d kW   %d kg   grip %.2f   100-0 %d m   top %d km/h   0-100 ~%.1f s" % [_price(cash), int(sp["kw"]), int(sp["mass"]), sp["grip"], int(sp["brake"]), int(sp["top"]), zero_100]}
+
+func _save_game() -> void:
+	var d := {"cash": cash, "trunk": trunk, "ammo_mag": ammo_mag, "ammo_reserve": ammo_reserve, "ammo_marksman": ammo_marksman,
+		"perf": perf, "paint": paint_id, "bandages": bandages, "items": items, "weapons": weapons_owned}
+	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify(d))
+
+func _load_game() -> void:
+	if shot_path != "" or selftest or hunttest or not FileAccess.file_exists(SAVE_PATH):
+		return
+	var d = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
+	if typeof(d) != TYPE_DICTIONARY:
+		return
+	cash = int(d.get("cash", cash))
+	trunk = d.get("trunk", [])
+	ammo_mag = int(d.get("ammo_mag", ammo_mag))
+	ammo_reserve = int(d.get("ammo_reserve", ammo_reserve))
+	ammo_marksman = int(d.get("ammo_marksman", 0))
+	perf = d.get("perf", {})
+	paint_id = d.get("paint", "black")
+	bandages = int(d.get("bandages", 0))
+	items = d.get("items", {})
+	weapons_owned = d.get("weapons", ["rifle"])

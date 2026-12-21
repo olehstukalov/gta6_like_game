@@ -7,6 +7,7 @@ Keys: WASD move · Shift run · Space jump · mouse look · E interact · Esc re
 1. **City on foot** — the real Costa Lucena (exported from the web game), Luke walking, 50 000 EUR, site prompts.
 2. **Charger** — the Hellride (exported from the web model) in the garage. E at the door: the door opens, only then Luke gets in. WASD drive, Space handbrake, E to get out (below 8 km/h). Scripted check: `godot/run.sh -- --selftest`.
 3. **Deer hunting** — 30 deer in the three zones (Low Pines, Ridge Line, High Cedar). Mouse: left fire, right aim, R reload (rifle 20 rounds, 60 reserve). Hold E at a carcass to harvest it (doe 220, young buck 360, mature 520, trophy 1100 EUR), E at the Charger to load the 4-slot trunk, E at the butcher (Verde Reach) to sell. Scripted check: `godot/run.sh -- --hunttest`.
+4. **Shops, garage, save** — E at a shop opens its menu: coffee shops and school cafeterias (sprint boost), shops (bandages, deer call, scent, cosmetics), military stores (ammo; other weapons are purchasable but not usable yet), dealerships (browse only). E at the garage (with the Charger in the bay) opens the tuning menu: 17 performance parts that really change kW / mass / grip / braking / top speed, and 12 paint colours (the car and its door repaint live). The camera orbits the car while the garage menu is open. Progress auto-saves to `user://save.json` (cash, trunk, ammo, parts, paint, items). Checks: `--shoptest`, `--menu=garage`.
 
 ## City data
 `godot/world/costa_lucena.glb` + `world.json` are generated from the web game's world by
