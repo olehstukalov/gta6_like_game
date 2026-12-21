@@ -67,6 +67,10 @@ var traffic: Array[Car] = []
 var heat := 0
 var heat_t := 0.0
 var hud_heat: Label
+var police: Police
+var health := 100.0
+var hud_health: Label
+var dead_t := 0.0
 enum Mode { FOOT, OPENING_IN, DRIVING, OPENING_OUT }
 var mode := Mode.FOOT
 var door_timer := 0.0
@@ -76,6 +80,7 @@ var selftest := false
 var hunttest := false
 var shoptest := false
 var traffictest := false
+var policetest := false
 var t_start: Array = []
 var debug_menu := ""
 var at_deer := false
@@ -99,6 +104,8 @@ func _ready() -> void:
 			at_deer = true
 		elif a.begins_with("--menu="):
 			debug_menu = a.substr(7)
+		elif a == "--policetest":
+			policetest = true
 		elif a == "--traffictest":
 			traffictest = true
 		elif a == "--shoptest":
@@ -120,6 +127,9 @@ func _ready() -> void:
 	_colliders()
 	_luke()
 	_car()
+	police = Police.new()
+	police.g = self
+	add_child(police)
 	_deer()
 	if at_deer:
 		var dd := deer[deer.size() - 1]
@@ -307,6 +317,7 @@ func _hud(driver: String) -> void:
 	hud_cash = _label(layer, Vector2(20, 16), 28)
 	hud_place = _label(layer, Vector2(20, 54), 18)
 	hud_speed = _label(layer, Vector2(1100, 640), 34)
+	hud_health = _label(layer, Vector2(20, 90), 20)
 	hud_heat = _label(layer, Vector2(1050, 16), 30)
 	hud_heat.add_theme_color_override("font_color", Color(1.0, 0.85, 0.2))
 	hud_ammo = _label(layer, Vector2(1000, 600), 26)
@@ -346,6 +357,17 @@ func _unhandled_input(ev: InputEvent) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	elif ev is InputEventMouseButton and ev.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _policetest_step() -> void:
+	tick += 1
+	if tick == 5:
+		luke.global_position = Vector3(-150, 0.1, 200)
+		_raise_heat(3, "test")
+	if tick % 120 == 0 and tick < 1500:
+		print("T ", tick, " cars=", police.cars.size(), " helis=", police.helis.size(), " officers=", police.officers.size(), " health=", int(health), " cash=", cash, " heat=", heat, " dist=", police.cars.map(func(c): return int(c.global_position.distance_to(luke.global_position))))
+	if tick == 1500:
+		print("TEST end cash=", cash, " heat=", heat, " health=", int(health))
+		get_tree().quit()
 
 func _traffictest_step() -> void:
 	tick += 1
@@ -491,6 +513,8 @@ func _physics_process(dt: float) -> void:
 		_menu_frame(dt)
 		return
 	boost_t = max(0.0, boost_t - dt)
+	if policetest:
+		_policetest_step()
 	if traffictest:
 		_traffictest_step()
 	if shoptest:
@@ -507,6 +531,8 @@ func _physics_process(dt: float) -> void:
 	_door_logic(dt)
 	_hunt(dt)
 	_people_tick(dt)
+	police.tick(dt)
+	_health_tick(dt)
 	_update_camera(dt)
 	_site_logic()
 	_hud_update(dt)
@@ -1166,3 +1192,57 @@ func _blood(pos: Vector3) -> void:
 		mi.position = pos + Vector3(randf_range(-0.15, 0.15), randf_range(-0.12, 0.12), randf_range(-0.15, 0.15))
 		add_child(mi)
 		get_tree().create_timer(14.0).timeout.connect(mi.queue_free)
+
+
+# ------------------------------------------------------------------ health, arrest, respawn
+
+func luke_speed() -> float:
+	if mode == Mode.DRIVING or mode == Mode.OPENING_OUT:
+		return car.vel.length()
+	return Vector2(luke.velocity.x, luke.velocity.z).length()
+
+func hurt_luke(amount: float, why: String) -> void:
+	if dead_t > 0.0:
+		return
+	health -= amount
+	if health <= 0.0:
+		health = 0.0
+		dead_t = 4.0
+		say("Wasted - %s" % why)
+
+func _health_tick(dt: float) -> void:
+	if dead_t > 0.0:
+		dead_t -= dt
+		if dead_t <= 0.0:
+			_respawn(false)
+	elif health < 100.0 and heat == 0:
+		health = min(100.0, health + 2.0 * dt)
+	if Input.is_physical_key_pressed(KEY_H) and bandages > 0 and health < 100.0 and dead_t <= 0.0 and not menu_open:
+		bandages -= 1
+		health = min(100.0, health + 40.0)
+	hud_health.text = "Health %d%s" % [int(health), "   [H] bandage x%d" % bandages if bandages > 0 else ""]
+
+func busted() -> void:
+	var fine := int(cash * 0.1)
+	cash -= fine
+	say("Busted. Fine: %s EUR" % _fmt(fine))
+	_respawn(true)
+
+func _respawn(arrested: bool) -> void:
+	health = 100.0
+	dead_t = 0.0
+	heat = 0
+	police.clear()
+	if mode == Mode.DRIVING or mode == Mode.OPENING_OUT:
+		car.driven = false
+		car.door_target = 0.0
+	mode = Mode.FOOT
+	luke.visible = true
+	luke_shape.disabled = false
+	cam_dist = 5.5
+	var g: Dictionary = world_data["garage"]["start"]
+	luke.global_position = Vector3(g["x"], 0.1, g["z"])
+	luke.velocity = Vector3.ZERO
+	if not arrested:
+		cash = int(cash * 0.95)
+	_save_game()

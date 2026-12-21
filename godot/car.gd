@@ -15,6 +15,9 @@ var driver_dead := false
 var stolen := false
 var ai_speed := 13.0
 var blocked_t := 0.0
+var chase_target: Node3D = null
+var chase_stop := 9.0
+var siren_t := 0.0
 static var all_roads: Array = []
 var model: Node3D
 var spins: Array[Node3D] = []
@@ -143,6 +146,11 @@ func _physics_process(dt: float) -> void:
 		brk = Input.get_action_strength("move_back")
 		steer_in = Input.get_action_strength("move_left") - Input.get_action_strength("move_right")
 		hand = Input.is_physical_key_pressed(KEY_SPACE)
+	elif chase_target != null:
+		var cin := _chase_input(dt)
+		thr = cin.x
+		brk = cin.y
+		steer_in = cin.z
 	elif ai:
 		var inp := _ai_input(dt)
 		thr = inp.x
@@ -219,8 +227,25 @@ func _ai_input(dt: float) -> Vector3:
 			var cross: float = float(r2["at"])
 			var other: float = pos.x if axis == "x" else pos.z
 			if abs(along - cross) < 2.5 and other >= float(r2["from"]) and other <= float(r2["to"]) and float(road["at"]) > -450.0 and float(road["at"]) < 450.0:
-				turn_cool = 5.0
-				if randf() < 0.4:
+				turn_cool = 3.0 if chase_target != null else 5.0
+				if chase_target != null:
+					var tp := chase_target.global_position
+					var here := Vector3(pos.x, 0, pos.z)
+					var best_d := _after(road, road_dir, along, axis).distance_to(tp)
+					var pick_r := road
+					var pick_d := road_dir
+					for dd in [-1.0, 1.0]:
+						var pt := (Vector3(float(road["at"]), 0, cross + dd * 40.0) if r2["axis"] == "z" and false else Vector3(here.x + dd * 40.0, 0, here.z)) if r2["axis"] == "z" else Vector3(here.x, 0, here.z + dd * 40.0)
+						var dist := pt.distance_to(tp)
+						if dist < best_d - 5.0:
+							best_d = dist
+							pick_r = r2
+							pick_d = dd
+					if pick_r != road:
+						road = pick_r
+						road_dir = pick_d
+						return Vector3(0.0, 0.4, 0.0)
+				elif randf() < 0.4:
 					road = r2
 					road_dir = 1.0 if randf() < 0.5 else -1.0
 					return Vector3(0.0, 0.4, 0.0)
@@ -258,3 +283,84 @@ func _ai_input(dt: float) -> Vector3:
 	if vf > speed_goal + 1.0:
 		brake = 0.6
 	return Vector3(thr, brake, clamp(err * 1.6, -1.0, 1.0))
+
+
+func _after(r: Dictionary, dir: float, along: float, axis: String) -> Vector3:
+	var a := along + dir * 40.0
+	return Vector3(float(r["at"]), 0, a) if axis == "x" else Vector3(a, 0, float(r["at"]))
+
+func _nearest_road() -> Dictionary:
+	var best := {}
+	var bd := 1e9
+	var p := global_position
+	for r in all_roads:
+		if float(r["at"]) < -460.0 or float(r["at"]) > 500.0:
+			continue
+		var along: float = p.z if r["axis"] == "x" else p.x
+		var across: float = p.x if r["axis"] == "x" else p.z
+		if along < float(r["from"]) or along > float(r["to"]):
+			continue
+		var d: float = abs(across - float(r["at"]))
+		if d < bd:
+			bd = d
+			best = r
+	return best
+
+func _chase_input(dt: float) -> Vector3:
+	var to_t0 := chase_target.global_position - global_position
+	to_t0.y = 0.0
+	var los := true
+	if to_t0.length() > 25.0:
+		var sp := get_world_3d().direct_space_state
+		var a := global_position + Vector3(0, 1.0, 0)
+		var q0 := PhysicsRayQueryParameters3D.create(a, chase_target.global_position + Vector3(0, 1.0, 0))
+		q0.exclude = [get_rid()]
+		los = sp.intersect_ray(q0).is_empty()
+	if not los:
+		if road.is_empty() or _road_dist() > 14.0:
+			road = _nearest_road()
+			if not road.is_empty():
+				var along0: float = global_position.z if road["axis"] == "x" else global_position.x
+				var tgt_al: float = chase_target.global_position.z if road["axis"] == "x" else chase_target.global_position.x
+				road_dir = 1.0 if tgt_al > along0 else -1.0
+		if not road.is_empty():
+			ai_speed = 26.0
+			var r_in := _ai_input(dt)
+			return r_in
+	return _chase_direct(dt)
+
+func _road_dist() -> float:
+	var p := global_position
+	var across: float = p.x if road["axis"] == "x" else p.z
+	return abs(across - float(road["at"]))
+
+func _chase_direct(dt: float) -> Vector3:
+	var to_t := chase_target.global_position - global_position
+	to_t.y = 0.0
+	var dist := to_t.length()
+	var desired := atan2(-to_t.x, -to_t.z)
+	var err := wrapf(desired - rotation.y, -PI, PI)
+	var vf := vel.dot(forward())
+	var space := get_world_3d().direct_space_state
+	var from := global_position + Vector3(0, 0.7, 0) + forward() * (float(data["length"]) / 2.0 + 0.2)
+	var q := PhysicsRayQueryParameters3D.create(from, from + forward() * 10.0)
+	q.exclude = [get_rid()]
+	var hit := space.intersect_ray(q)
+	var steer_v: float = clamp(err * 1.8, -1.0, 1.0)
+	if not hit.is_empty() and from.distance_to(hit["position"]) < 7.0:
+		# wall or car ahead: back off and turn
+		blocked_t += dt
+		if blocked_t > 0.8:
+			return Vector3(0.0, 1.0, -steer_v)
+	else:
+		blocked_t = 0.0
+	if blocked_t > 0.8:
+		return Vector3(0.0, 1.0, -steer_v)
+	var goal := 30.0 if abs(err) < 0.5 else 9.0
+	if dist < chase_stop + 6.0:
+		goal = 0.0
+	var thr := 1.0 if vf < goal else 0.0
+	var brk := 0.0
+	if vf > goal + 2.0:
+		brk = 0.8
+	return Vector3(thr, brk, steer_v)
