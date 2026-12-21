@@ -23,6 +23,7 @@ var landing := 0.0
 var jump_buffer := 0.0
 var ground_grace := 0.0
 var airport: Airport = null
+var towns: Towns = null
 var cam_dist := 5.5
 var cam_dist_override := 0.0
 var hud_layer: CanvasLayer
@@ -155,6 +156,9 @@ func _ready() -> void:
 			yaw_override = float(a.substr(6))
 	world_data = JSON.parse_string(FileAccess.get_file_as_string("res://world/world.json"))
 	gdata = JSON.parse_string(FileAccess.get_file_as_string("res://world/data.json"))
+	for mk in Marque.SPECS:
+		var ms: Dictionary = Marque.SPECS[mk]
+		gdata["dealers"].append({"id": mk, "dealer": "lux", "label": ms["label"], "price": ms["price"], "role": ms["role"]})
 	_environment()
 	_city()
 	var shop := preload("res://workshop.gd").new()
@@ -279,7 +283,7 @@ func _colliders() -> void:
 		body.add_child(cs)
 	var ground := CollisionShape3D.new()
 	var gs := BoxShape3D.new()
-	gs.size = Vector3(3000, 1, 2400)
+	gs.size = Vector3(7000, 1, 5600)
 	ground.shape = gs
 	ground.position = Vector3(0, -0.5, 150)
 	body.add_child(ground)
@@ -345,6 +349,9 @@ func _car() -> void:
 	airport = Airport.new()
 	add_child(airport)
 	airport.build(self)
+	towns = Towns.new()
+	add_child(towns)
+	towns.build(self)
 
 func _deer() -> void:
 	for z in world_data["zones"]:
@@ -1202,8 +1209,26 @@ func _military_rows() -> Dictionary:
 func _dealer_rows() -> Dictionary:
 	var rows: Array = []
 	for d in gdata["dealers"]:
-		rows.append({"text": "%s   %s   - %s" % [d["label"], _price(int(d["price"])), d["role"]], "disabled": true})
-	return {"rows": rows, "footer": "Test drives and purchases arrive in a later build. Cash: %s" % _price(cash)}
+		var id: String = d["id"]
+		var price := int(d["price"])
+		rows.append({"text": "%s   %s   - %s" % [d["label"], _price(price), d["role"]], "disabled": cash < price,
+			"act": func() -> void:
+				if _spend(price):
+					_deliver_car(id)
+					owned_cars.append(id)
+					say("%s delivered to your garage forecourt" % id.capitalize())})
+	return {"rows": rows, "footer": "Purchases are delivered to your garage. Cash: %s" % _price(cash)}
+
+func _deliver_car(k: String) -> void:
+	var gs: Dictionary = world_data["garage"]["start"]
+	var c := Car.new()
+	c.name = "Owned%d" % owned_cars.size()
+	c.setup(k)
+	var n := owned_cars.size()
+	c.position = Vector3(float(gs["x"]) + 6.0 + 5.0 * (n % 4), 0.1, float(gs["z"]) + 8.0 + 6.0 * (n / 4))
+	c.rotation.y = PI
+	add_child(c)
+	traffic.append(c)
 
 func _spec() -> Dictionary:
 	var kwv := 520.0
@@ -1266,7 +1291,7 @@ func _garage_rows() -> Dictionary:
 func _save_game() -> void:
 	if shot_path != "" or selftest or hunttest or boomtest or shoptest or policetest or traffictest: return
 	var d := {"best":jobs.best,"orders":jobs.completed,"order":jobs.job if jobs.job in jobs.roles else "", "cash": cash, "trunk": trunk, "ammo_mag": ammo_mag, "ammo_reserve": ammo_reserve, "ammo_marksman": ammo_marksman,
-		"rockets": rockets, "perf": perf, "paint": paint_id, "bandages": bandages, "items": items, "weapons": weapons_owned}
+		"owned": owned_cars, "rockets": rockets, "perf": perf, "paint": paint_id, "bandages": bandages, "items": items, "weapons": weapons_owned}
 	var f := FileAccess.open(save_path, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(d))
@@ -1291,11 +1316,15 @@ func _load_game() -> void:
 	items = d.get("items", {})
 	weapons_owned = d.get("weapons", ["rifle"])
 	rockets = int(d.get("rockets", 0))
+	for k in d.get("owned", []):
+		_deliver_car(str(k))
+		owned_cars.append(str(k))
 
 
 # ------------------------------------------------------------------ traffic, people, theft, heat
 
-const TRAFFIC_KINDS := ["hatch", "sedan", "sport", "pickup"]
+const TRAFFIC_KINDS := ["hatch", "sedan", "sport", "pickup", "kestrel", "lumen", "arden", "nox"]
+var owned_cars: Array = []
 
 func _make_human(shirt_c: Color, seated := false) -> Node3D:
 	var h := Node3D.new()

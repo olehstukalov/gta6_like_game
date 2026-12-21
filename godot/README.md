@@ -50,3 +50,8 @@ Press J while standing or stopped to pick an optional job. The minimap is north-
 - Shooting the cockpit glass kills the pilot; airborne aircraft crashes and explodes, parked ones burn then explode. Rockets destroy aircraft.
 - `airport.gd`: Lucena International east of the city (runway z=170, x 700–1450), terminal, tower, hangars, military section with jets and heli, circling airliner/jet/light plane. Fort Lucena: 4 tanks plus a military helicopter on the pad.
 - `tank.gd`: stealable (3 stars), drivable, turret follows the camera, LMB fires the cannon (explosion at the aim point, 5 stars).
+
+## Iteration 9 — new marques, dealer purchases, island towns (implemented, not yet play-tested)
+- `marque.gd`: procedural Kestrel (long sports sedan), Lumen (electric hatch), Arden (luxury coupe), Nox (mid-engine supercar) in the colours from `art/marques/MARQUES.md`; they appear in traffic and in the dealership.
+- Dealerships now sell cars (all 8 models); purchases are delivered near the garage and saved (`owned`).
+- `towns.gd`: six towns (Puerto Alba, San Marcos, Monte Rey, Villa Verde, Costa Brava, Pinar) joined to Costa Lucena by highways, with traffic; ground collider extended to 7000 x 5600 m.

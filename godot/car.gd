@@ -53,28 +53,50 @@ var chase_dist := 8.5
 
 func setup(k: String) -> void:
 	kind = k
-	data = JSON.parse_string(FileAccess.get_file_as_string("res://cars/%s.json" % k))
-	wheelbase = absf(data.wheelbaseZ[1] - data.wheelbaseZ[0])
-	kw = data.get("kw", 520.0)
-	mass = data.get("mass", 1760.0)
-	top_ms = data.get("top", 79.4)
-	var packed: PackedScene = load("res://cars/%s.glb" % k)
-	model = packed.instantiate()
-	add_child(model)
-	for i in int(data.get("spins", 4)):
-		var s := model.find_child("spin%d" % i, true, false)
-		if s: spins.append(s)
-	for i in 2:
-		var p := model.find_child("pivot%d" % i, true, false)
-		if p: pivots.append(p)
+	if Marque.has(k):
+		data = Marque.data(k)
+		var pm: Array = []
+		var sp: Array = []
+		var pv: Array = []
+		model = Marque.build(k, pm, sp, pv)
+		for m in pm:
+			paint_mats.append(m)
+		for n in sp:
+			spins.append(n)
+		for n in pv:
+			pivots.append(n)
+		add_child(model)
+		wheelbase = absf(data.wheelbaseZ[1] - data.wheelbaseZ[0])
+		kw = data["kw"]
+		mass = data["mass"]
+		top_ms = data["top"]
+		set_spec(kw, mass, top_ms, Marque.SPECS[k]["grip"], Marque.SPECS[k]["brake100"])
+	else:
+		data = JSON.parse_string(FileAccess.get_file_as_string("res://cars/%s.json" % k))
+		wheelbase = absf(data.wheelbaseZ[1] - data.wheelbaseZ[0])
+		kw = data.get("kw", 520.0)
+		mass = data.get("mass", 1760.0)
+		top_ms = data.get("top", 79.4)
+		var packed: PackedScene = load("res://cars/%s.glb" % k)
+		model = packed.instantiate()
+		add_child(model)
+		for i in int(data.get("spins", 4)):
+			var s := model.find_child("spin%d" % i, true, false)
+			if s: spins.append(s)
+		for i in 2:
+			var p := model.find_child("pivot%d" % i, true, false)
+			if p: pivots.append(p)
 	var cs := CollisionShape3D.new()
 	var box := BoxShape3D.new()
 	box.size = Vector3(data["width"] - 0.1, 1.1, data["length"] - 0.3)
 	cs.shape = box
 	cs.position = Vector3(0, 0.65, 0)
 	add_child(cs)
-	_find_paint()
+	if not Marque.has(k):
+		_find_paint()
 	_build_door()
+	if Marque.has(k):
+		door_mat.albedo_color = paint_mats[0].albedo_color
 
 func _find_paint() -> void:
 	for n in model.find_children("*", "MeshInstance3D", true, false):
