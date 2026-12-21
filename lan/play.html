@@ -1,0 +1,63 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Costa Lucena • Remote play</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080e14;color:#f6f1df;font:16px system-ui;display:grid;place-items:center;height:100dvh;overflow:hidden}canvas{width:min(100vw,177.777vh);height:auto;position:absolute;outline:none}main{z-index:2;background:#101b25ed;padding:36px;border-radius:12px;width:min(92vw,460px);box-shadow:0 12px 64px #0008}h1{font-size:38px;letter-spacing:-1.5px;margin:6px 0 16px}b{color:#efbc78;font-size:12px;letter-spacing:3px}input,button{padding:14px;border:0;border-radius:6px;font:inherit;width:100%;margin:5px 0}button{background:#ffbf69;cursor:pointer;font-weight:650}p{color:#b4c6cf;line-height:1.55}small{display:block;color:#ffda8c;margin-top:12px}
+</style>
+<canvas width="1280" height="720" tabindex="0"></canvas>
+<main><b>HELLRIDE • LAN PLAY</b><h1>Costa Lucena</h1><p>WASD to move or drive. E to interact. V changes view. J opens jobs. Esc releases the mouse.</p><form method=post action="/mac" target="_blank"><input name=code type=password placeholder="Access code" required autocomplete=off><button>Play on this device</button><button id="mac" style="background:#293b4a;color:white">Download for Mac</button></form><small></small></main>
+<script>
+const $=s=>document.querySelector(s),c=$('canvas'),ctx=c.getContext('2d'),panel=$('main'),msg=$('small'),pw=$('input')
+pw.value=location.hash.slice(1);history.replaceState(null,'','/')
+let ws,audio,next=0,busy=false,menu=false,rate=44100,dx=0,dy=0,playing=false
+const keys=['KeyW','KeyS','KeyA','KeyD','ShiftLeft','Space','KeyE','KeyJ','KeyV','KeyR','KeyH','Digit1','Digit2','ControlLeft','Escape']
+function send(...v){if(ws?.readyState===1)ws.send(JSON.stringify(v))}
+function release(){dx=dy=0;send(4,0,0,0)}
+function start(){
+ audio??=new AudioContext();audio.resume()
+ if(!menu)c.requestPointerLock()?.catch(()=>{msg.textContent='Click the game to capture the mouse'})
+ if(ws&&ws.readyState<2){panel.hidden=true;return}
+ msg.textContent='Starting Godot on the host…'
+ ws=new WebSocket('wss://'+location.host+'/play');ws.binaryType='arraybuffer'
+ ws.onopen=()=>ws.send(pw.value)
+ ws.onclose=e=>{playing=menu=false;document.exitPointerLock();panel.hidden=false;msg.textContent=e.reason||'Disconnected. Click Play to reconnect.'}
+ ws.onmessage=async({data})=>{
+  if(typeof data==='string'){
+   if(data==='loading')return
+   const info=JSON.parse(data);rate=info.rate
+   if(menu!==info.menu){menu=info.menu;release();if(menu)document.exitPointerLock()}
+   return
+  }
+  if(new Uint8Array(data)[0]===1){
+   if(audio.state!=='running')return
+   const pcm=new Float32Array(data.slice(1)),buf=audio.createBuffer(2,pcm.length/2,rate)
+   for(let ch=0;ch<2;ch++){const arr=buf.getChannelData(ch);for(let i=0;i<arr.length;i++)arr[i]=pcm[i*2+ch]}
+   const source=audio.createBufferSource();source.buffer=buf;source.connect(audio.destination)
+   if(next<audio.currentTime||next>audio.currentTime+.2)next=audio.currentTime+.03
+   source.start(next);next+=buf.duration;return
+  }
+  if(busy)return
+  busy=true
+  try{const img=await createImageBitmap(new Blob([data],{type:'image/jpeg'}));ctx.drawImage(img,0,0,1280,720);img.close()
+   if(!playing){playing=true;panel.hidden=true;c.focus()}}finally{busy=false}
+ }
+}
+$('form').onsubmit=e=>{if(e.submitter?.id==='mac')return;e.preventDefault();start()}
+for(const type of ['keydown','keyup'])window.addEventListener(type,e=>{
+ if(!playing||e.repeat||e.metaKey||e.altKey)return
+ let k=keys.indexOf(e.code.replace('ShiftRight','ShiftLeft').replace('ControlRight','ControlLeft'))
+ if(k<0)return
+ e.preventDefault();send(0,k,+(type==='keydown'),0)
+})
+document.onpointerlockchange=()=>{release();if(!document.pointerLockElement&&playing&&!menu){panel.hidden=false;msg.textContent='Mouse released. Click Play to resume.'}}
+window.onblur=release
+c.oncontextmenu=e=>e.preventDefault()
+function point(e){let r=c.getBoundingClientRect();return [(e.clientX-r.left)*1280/r.width,(e.clientY-r.top)*720/r.height]}
+c.onmousemove=e=>{if(menu)send(3,...point(e),0);else if(document.pointerLockElement){dx+=e.movementX;dy+=e.movementY}}
+function move(){if(dx||dy){send(1,dx,dy,0);dx=dy=0}requestAnimationFrame(move)}move()
+for(const type of ['mousedown','mouseup'])c.addEventListener(type,e=>{
+ if(!menu&&!document.pointerLockElement){if(type==='mousedown')start();return}
+ if(menu)send(3,...point(e),0)
+ send(2,e.button===2?2:1,+(type==='mousedown'),0)
+})
+c.onwheel=e=>{if(menu){e.preventDefault();send(2,e.deltaY>0?5:4,1,0)}}
+</script>

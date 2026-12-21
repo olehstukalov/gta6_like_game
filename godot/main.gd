@@ -49,7 +49,15 @@ var projectiles: Array = []
 var blasts: Array = []
 var boost_t := 0.0
 var orbit_a := 0.0
-const SAVE_PATH := "user://save.json"
+var save_path := "user://save.json"
+var remote: Node
+
+func mouse_active() -> bool:
+	return remote != null or Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+
+func button_down(button:int) -> bool:
+	return remote.buttons.has(button) if remote != null else Input.is_mouse_button_pressed(button)
+
 
 # --- hunting ---
 const HERDS := {
@@ -108,6 +116,10 @@ var yaw_override := 1e9
 var frames := 0
 
 func _ready() -> void:
+	if "--lan" in OS.get_cmdline_user_args() and OS.has_environment("LUCENA_KEY"):
+		save_path = "user://lan-save.json"
+		remote = preload("res://remote_play.gd").new()
+		add_child(remote)
 	var driver := RenderingServer.get_current_rendering_driver_name()
 	print("Rendering driver: %s" % ("Metal" if driver == "metal" else driver))
 	for a in OS.get_cmdline_user_args():
@@ -172,7 +184,7 @@ func _ready() -> void:
 		_open_site(_site_by_id("garage"))
 	elif debug_menu == "shop":
 		_open_site(_site_by_id("shop_port"))
-	if shot_path == "":
+	if remote == null and shot_path == "":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 func _environment() -> void:
@@ -408,7 +420,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 	if ev is InputEventKey and ev.pressed and not ev.echo and ev.keycode == KEY_V:
 		first_person = not first_person
 		return
-	if ev is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	if ev is InputEventMouseMotion and mouse_active():
 		last_mouse_ms = Time.get_ticks_msec()
 		var sens := .0013 if aiming else .0026
 		view.sway = (ev.relative*.001).limit_length(.035)
@@ -416,7 +428,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 		pitch = clamp(pitch - ev.relative.y * sens, -1.38, 1.22)
 	elif ev is InputEventKey and ev.pressed and ev.keycode == KEY_ESCAPE:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	elif ev is InputEventMouseButton and ev.pressed:
+	elif remote == null and ev is InputEventMouseButton and ev.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 func _boomtest_step() -> void:
@@ -503,7 +515,7 @@ func _shoptest_step() -> void:
 		print("TEST garage rows=", menu.list.get_child_count(), " footer=", menu.foot_l.text)
 		menu.close_menu()
 		_save_game()
-		var f := FileAccess.get_file_as_string(SAVE_PATH)
+		var f := FileAccess.get_file_as_string(save_path)
 		print("TEST save ", f.substr(0, 90))
 		var site: Dictionary = _site_by_id("coffee_port")
 		_menu("c", _coffee_rows.bind(false))
@@ -819,8 +831,8 @@ func _hunt(dt: float) -> void:
 	if Input.is_physical_key_pressed(KEY_2) and "rocket" in weapons_owned:
 		weapon = 2
 	_projectiles_tick(dt)
-	var foot := mode == Mode.FOOT and carried.is_empty() and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
-	aiming = (foot and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)) or (preview_aim and shot_path != "")
+	var foot := mode == Mode.FOOT and carried.is_empty() and mouse_active()
+	aiming = (foot and button_down(MOUSE_BUTTON_RIGHT)) or (preview_aim and shot_path != "")
 	cam.fov = lerp(cam.fov, 34.0 if aiming else 66.0, min(1.0, 10.0 * dt))
 	sight.visible = first_person and aiming and weapon == 1
 	cross.visible = foot and not sight.visible
@@ -835,19 +847,19 @@ func _hunt(dt: float) -> void:
 			var take: int = min(MAG - ammo_mag, ammo_reserve)
 			ammo_mag += take
 			ammo_reserve -= take
-	if foot and weapon == 2 and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and rocket_cd <= 0.0:
+	if foot and weapon == 2 and button_down(MOUSE_BUTTON_LEFT) and rocket_cd <= 0.0:
 		if rockets > 0:
 			fire_rocket()
 		else:
 			rocket_cd = 0.5
 			say("No rockets left")
-	elif foot and weapon == 1 and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and fire_cd <= 0.0 and reload_t <= 0.0:
+	elif foot and weapon == 1 and button_down(MOUSE_BUTTON_LEFT) and fire_cd <= 0.0 and reload_t <= 0.0:
 		if ammo_mag > 0:
 			fire_rifle()
 		else:
 			fire_cd = 0.4
 			say("Click - empty. Press R to reload" if ammo_reserve > 0 else "Out of ammo - buy more at a weapons store")
-	if foot and (aiming or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
+	if foot and (aiming or button_down(MOUSE_BUTTON_LEFT)):
 		luke_model.rotation.y = lerp_angle(luke_model.rotation.y, yaw + PI, min(1.0, 14.0 * dt))
 	for t in tracers.duplicate():
 		t["life"] -= dt
@@ -1084,7 +1096,7 @@ func _menu(title: String, builder: Callable, orbit := false) -> void:
 func _menu_closed() -> void:
 	menu_open = false
 	menu_orbit = false
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if shot_path == "" else Input.MOUSE_MODE_VISIBLE
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if remote == null and shot_path == "" else Input.MOUSE_MODE_VISIBLE
 	_save_game()
 
 func _menu_frame(dt: float) -> void:
@@ -1237,14 +1249,14 @@ func _save_game() -> void:
 	if shot_path != "" or selftest or hunttest or boomtest or shoptest or policetest or traffictest: return
 	var d := {"best":jobs.best,"orders":jobs.completed,"order":jobs.job if jobs.job in jobs.roles else "", "cash": cash, "trunk": trunk, "ammo_mag": ammo_mag, "ammo_reserve": ammo_reserve, "ammo_marksman": ammo_marksman,
 		"rockets": rockets, "perf": perf, "paint": paint_id, "bandages": bandages, "items": items, "weapons": weapons_owned}
-	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	var f := FileAccess.open(save_path, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(d))
 
 func _load_game() -> void:
-	if shot_path != "" or selftest or hunttest or not FileAccess.file_exists(SAVE_PATH):
+	if shot_path != "" or selftest or hunttest or not FileAccess.file_exists(save_path):
 		return
-	var d = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
+	var d = JSON.parse_string(FileAccess.get_file_as_string(save_path))
 	if typeof(d) != TYPE_DICTIONARY:
 		return
 	jobs.best = float(d.get("best",0))
