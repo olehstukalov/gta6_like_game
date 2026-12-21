@@ -15,6 +15,12 @@ var driver_dead := false
 var stolen := false
 var ai_speed := 13.0
 var blocked_t := 0.0
+signal exploded(c)
+var burning := false
+var burn_t := 0.0
+var wrecked := false
+var flames: Array[MeshInstance3D] = []
+var fire_light: OmniLight3D = null
 var chase_target: Node3D = null
 var chase_stop := 9.0
 var siren_t := 0.0
@@ -133,7 +139,67 @@ func forward() -> Vector3:
 func kmh() -> float:
 	return vel.length() * 3.6
 
+func ignite() -> void:
+	if burning or wrecked:
+		return
+	burning = true
+	burn_t = 0.0
+	fire_light = OmniLight3D.new()
+	fire_light.light_color = Color(1.0, 0.55, 0.15)
+	fire_light.omni_range = 14.0
+	fire_light.light_energy = 3.0
+	fire_light.position = Vector3(0, 1.2, -float(data["length"]) / 2.0 + 1.0)
+	add_child(fire_light)
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = Color(1.0, 0.45, 0.08)
+	m.emission_enabled = true
+	m.emission = Color(1.0, 0.4, 0.05)
+	m.emission_energy_multiplier = 3.0
+	for i in 7:
+		var f := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.22
+		sm.height = 0.5
+		f.mesh = sm
+		f.material_override = m
+		f.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		f.position = Vector3(randf_range(-0.5, 0.5), 1.0, -float(data["length"]) / 2.0 + randf_range(0.3, 1.5))
+		add_child(f)
+		flames.append(f)
+
+func wreck() -> void:
+	wrecked = true
+	burning = false
+	driven = false
+	ai = false
+	chase_target = null
+	for f in flames:
+		f.queue_free()
+	flames.clear()
+	if fire_light != null:
+		fire_light.light_energy = 0.8
+	var burnt := StandardMaterial3D.new()
+	burnt.albedo_color = Color(0.03, 0.03, 0.03)
+	burnt.roughness = 1.0
+	for n in model.find_children("*", "MeshInstance3D", true, false):
+		(n as MeshInstance3D).material_override = burnt
+	if door_pivot != null:
+		door_pivot.visible = false
+	vel = Vector3.ZERO
+
 func _physics_process(dt: float) -> void:
+	if wrecked:
+		return
+	if burning:
+		burn_t += dt
+		for f in flames:
+			f.scale = Vector3.ONE * randf_range(0.7, 1.5)
+			f.position.y = 1.0 + randf() * 0.5 + burn_t * 0.04
+		fire_light.light_energy = randf_range(2.0, 4.5)
+		if burn_t >= 10.0:
+			exploded.emit(self)
+			return
 	# door animation (always runs, even parked)
 	door_open = move_toward(door_open, door_target, dt / 0.65)
 	door_pivot.rotation.y = -deg_to_rad(68.0) * ease(door_open, -1.6) if door_open > 0.0 else 0.0

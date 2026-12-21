@@ -33,6 +33,11 @@ var bandages := 0
 var items: Dictionary = {}             # misc owned items
 var weapons_owned: Array = ["rifle"]
 var ammo_marksman := 0
+var weapon := 1
+var rockets := 0
+var rocket_cd := 0.0
+var projectiles: Array = []
+var blasts: Array = []
 var boost_t := 0.0
 var orbit_a := 0.0
 const SAVE_PATH := "user://save.json"
@@ -81,10 +86,12 @@ var hunttest := false
 var shoptest := false
 var traffictest := false
 var policetest := false
+var boomtest := false
 var t_start: Array = []
 var debug_menu := ""
 var at_deer := false
 var tick := 0
+var shake := 0.0
 var last_mouse_ms := 0
 var shot_path := ""
 var start_override := Vector3.INF
@@ -104,6 +111,8 @@ func _ready() -> void:
 			at_deer = true
 		elif a.begins_with("--menu="):
 			debug_menu = a.substr(7)
+		elif a == "--boomtest":
+			boomtest = true
 		elif a == "--policetest":
 			policetest = true
 		elif a == "--traffictest":
@@ -358,6 +367,32 @@ func _unhandled_input(ev: InputEvent) -> void:
 	elif ev is InputEventMouseButton and ev.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
+func _boomtest_step() -> void:
+	tick += 1
+	if tick == 3:
+		luke.global_position = Vector3(1000, 0, 1000)
+		weapons_owned.append("rocket")
+		rockets = 50
+	if tick == 10:
+		var c0: Car = traffic[0]
+		var ok := _shoot_car(c0, c0.to_global(Vector3(0, 0.8, -float(c0.data["length"]) / 2.0 + 0.8)))
+		print("TEST engine shot ok=", ok, " burning=", c0.burning)
+	if tick == 10 + 11 * 60:
+		print("TEST after 11s: wrecked=", traffic[0].wrecked, " heat=", heat)
+		# rocket vs a car
+		var c1: Car = traffic[2]
+		luke.global_position = c1.global_position + Vector3(0, 0, 25)
+		var o := luke.global_position + Vector3(0, 1.5, 0)
+		var dir := (c1.global_position + Vector3(0, 1.0, 0) - o).normalized()
+		cam.global_position = o
+		cam.look_at(c1.global_position + Vector3(0, 1.0, 0))
+		weapon = 2
+		fire_rocket()
+	if tick == 10 + 11 * 60 + 90:
+		var c1: Car = traffic[2]
+		print("TEST rocket: car burning/wrecked=", c1.burning, "/", c1.wrecked, " driver_dead=", c1.driver_dead, " rockets=", rockets, " hp=", int(health))
+		get_tree().quit()
+
 func _policetest_step() -> void:
 	tick += 1
 	if tick == 5:
@@ -513,6 +548,8 @@ func _physics_process(dt: float) -> void:
 		_menu_frame(dt)
 		return
 	boost_t = max(0.0, boost_t - dt)
+	if boomtest:
+		_boomtest_step()
 	if policetest:
 		_policetest_step()
 	if traffictest:
@@ -680,6 +717,12 @@ func _hunt(dt: float) -> void:
 	for d in deer:
 		d.tick(dt, luke.position)
 	fire_cd = max(0.0, fire_cd - dt)
+	rocket_cd = max(0.0, rocket_cd - dt)
+	if Input.is_physical_key_pressed(KEY_1):
+		weapon = 1
+	if Input.is_physical_key_pressed(KEY_2) and "rocket" in weapons_owned:
+		weapon = 2
+	_projectiles_tick(dt)
 	var foot := mode == Mode.FOOT and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 	aiming = foot and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 	cam.fov = lerp(cam.fov, 38.0 if aiming else 70.0, min(1.0, 10.0 * dt))
@@ -694,7 +737,13 @@ func _hunt(dt: float) -> void:
 			var take: int = min(MAG - ammo_mag, ammo_reserve)
 			ammo_mag += take
 			ammo_reserve -= take
-	if foot and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and fire_cd <= 0.0 and reload_t <= 0.0:
+	if foot and weapon == 2 and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and rocket_cd <= 0.0:
+		if rockets > 0:
+			fire_rocket()
+		else:
+			rocket_cd = 0.5
+			say("No rockets left")
+	elif foot and weapon == 1 and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and fire_cd <= 0.0 and reload_t <= 0.0:
 		if ammo_mag > 0:
 			fire_rifle()
 		else:
@@ -786,6 +835,9 @@ func _update_camera(dt: float) -> void:
 	else:
 		cam_pivot.position = luke.position + Vector3(0, 1.5, 0)
 	cam_pivot.rotation = Vector3(pitch, yaw, 0)
+	shake = max(0.0, shake - dt * 1.5)
+	if shake > 0.0:
+		cam_pivot.position += Vector3(randf_range(-1, 1), randf_range(-1, 1), 0) * shake * 0.25
 	var from := cam_pivot.position
 	var to := cam_pivot.global_transform * Vector3(0.0, 0.0, cam_dist)
 	var q := PhysicsRayQueryParameters3D.create(from, to)
@@ -824,6 +876,8 @@ func _hud_update(dt: float) -> void:
 	hud_cash.text = "%s EUR" % _fmt(cash)
 	hud_speed.text = ("%d km/h" % int(car.kmh())) if mode == Mode.DRIVING else ""
 	var ammo_txt := "Rifle  %d / %d" % [ammo_mag, ammo_reserve]
+	if weapon == 2:
+		ammo_txt = "Rocket launcher  %d rockets" % rockets
 	if reload_t > 0.0:
 		ammo_txt = "Reloading..."
 	var load_txt := ""
@@ -952,6 +1006,19 @@ func _shop_rows() -> Dictionary:
 
 func _military_rows() -> Dictionary:
 	var rows: Array = []
+	var rl := {"id": "rocket", "label": "Rocket launcher + 50 rockets", "price": 6500, "note": "Kills a person, destroys a car, helicopter or plane. Press 2 to equip"}
+	var rl_row := {"text": "%s   %s%s   - %s" % [rl["label"], _price(rl["price"]), "  (owned)" if "rocket" in weapons_owned else "", rl["note"]],
+		"disabled": cash < 6500 or "rocket" in weapons_owned,
+		"act": func() -> void:
+			if _spend(6500):
+				weapons_owned.append("rocket")
+				rockets += 50
+				say("Rocket launcher bought - press 2 to equip")}
+	rows.append(rl_row)
+	rows.append({"text": "Rockets x10   600 EUR", "disabled": cash < 600 or "rocket" not in weapons_owned,
+		"act": func() -> void:
+			if _spend(600):
+				rockets += 10})
 	for it in gdata["military"]:
 		var id: String = it["id"]
 		var owned := id in weapons_owned or items.has(id)
@@ -1040,7 +1107,7 @@ func _garage_rows() -> Dictionary:
 
 func _save_game() -> void:
 	var d := {"cash": cash, "trunk": trunk, "ammo_mag": ammo_mag, "ammo_reserve": ammo_reserve, "ammo_marksman": ammo_marksman,
-		"perf": perf, "paint": paint_id, "bandages": bandages, "items": items, "weapons": weapons_owned}
+		"rockets": rockets, "perf": perf, "paint": paint_id, "bandages": bandages, "items": items, "weapons": weapons_owned}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f:
 		f.store_string(JSON.stringify(d))
@@ -1061,6 +1128,7 @@ func _load_game() -> void:
 	bandages = int(d.get("bandages", 0))
 	items = d.get("items", {})
 	weapons_owned = d.get("weapons", ["rifle"])
+	rockets = int(d.get("rockets", 0))
 
 
 # ------------------------------------------------------------------ traffic, people, theft, heat
@@ -1166,10 +1234,20 @@ func _people_tick(dt: float) -> void:
 
 func _shoot_car(c: Car, hit_pos: Vector3) -> bool:
 	# a hit at cabin height kills the driver
-	if c.kind == "charger" or c.driver == null or c.driver_dead:
+	if c.wrecked:
+		return false
+	if c.kind == "charger" and false:
 		return false
 	var local := c.to_local(hit_pos)
+	if local.z < -(float(c.data["length"]) / 2.0 - 1.7) and local.y < 1.25:
+		c.ignite()
+		c.exploded.connect(_on_car_exploded, CONNECT_ONE_SHOT)
+		say("Engine on fire - 10 seconds to blow")
+		_raise_heat(2, "Vehicle shot")
+		return true
 	if local.y < 0.75 or local.y > 1.8:
+		return false
+	if c.driver == null or c.driver_dead:
 		return false
 	c.driver_dead = true
 	c.driver.rotation.x = -0.9
@@ -1246,3 +1324,119 @@ func _respawn(arrested: bool) -> void:
 	if not arrested:
 		cash = int(cash * 0.95)
 	_save_game()
+
+
+# ------------------------------------------------------------------ rockets, fire, explosions
+
+func fire_rocket() -> void:
+	rockets -= 1
+	rocket_cd = 1.4
+	var origin := cam.global_position + (-cam.global_transform.basis.z) * 1.5 + Vector3(0.3, -0.25, 0)
+	var dir := -cam.global_transform.basis.z
+	var r := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.07
+	cm.bottom_radius = 0.07
+	cm.height = 0.9
+	r.mesh = cm
+	var rm := StandardMaterial3D.new()
+	rm.albedo_color = Color(0.25, 0.27, 0.22)
+	r.material_override = rm
+	add_child(r)
+	r.global_position = origin
+	r.look_at(origin + dir, Vector3.UP)
+	r.rotate_object_local(Vector3.RIGHT, PI / 2.0)
+	var l := OmniLight3D.new()
+	l.light_color = Color(1.0, 0.6, 0.2)
+	l.omni_range = 10.0
+	l.light_energy = 2.5
+	r.add_child(l)
+	projectiles.append({"node": r, "dir": dir, "life": 5.0})
+	_raise_heat(3, "Rocket fired")
+	_save_game()
+
+func _projectiles_tick(dt: float) -> void:
+	for p in projectiles.duplicate():
+		var n: Node3D = p["node"]
+		var a := n.global_position
+		var b: Vector3 = a + p["dir"] * 70.0 * dt
+		var q := PhysicsRayQueryParameters3D.create(a, b)
+		q.exclude = [luke.get_rid()]
+		var hit := get_world_3d().direct_space_state.intersect_ray(q)
+		p["life"] -= dt
+		if not hit.is_empty():
+			_explode(hit["position"], 9.0)
+			n.queue_free()
+			projectiles.erase(p)
+		elif p["life"] <= 0.0:
+			n.queue_free()
+			projectiles.erase(p)
+		else:
+			n.global_position = b
+
+func _on_car_exploded(c: Car) -> void:
+	var at := c.global_position + Vector3(0, 1.0, 0)
+	c.wreck()
+	_explode(at, 8.0)
+	if mode == Mode.DRIVING and car == c:
+		hurt_luke(1000.0, "car exploded")
+		mode = Mode.FOOT
+		luke.visible = true
+		luke_shape.disabled = false
+
+func _explode(pos: Vector3, radius: float) -> void:
+	# visual
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = Color(1.0, 0.55, 0.12, 0.9)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var b := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	b.mesh = sm
+	b.material_override = m
+	b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(b)
+	b.global_position = pos
+	var l := OmniLight3D.new()
+	l.light_color = Color(1.0, 0.6, 0.2)
+	l.omni_range = radius * 5.0
+	l.light_energy = 12.0
+	b.add_child(l)
+	var tw := create_tween()
+	tw.tween_property(b, "scale", Vector3.ONE * radius * 1.1, 0.35)
+	tw.parallel().tween_property(m, "albedo_color:a", 0.0, 0.7)
+	tw.parallel().tween_property(l, "light_energy", 0.0, 0.7)
+	tw.tween_callback(b.queue_free)
+	# damage
+	for d in deer:
+		if not d.dead and d.global_position.distance_to(pos) < radius * 1.3:
+			d.damage(500.0)
+	for c in _all_cars() + police.cars:
+		if c.wrecked:
+			continue
+		var dist: float = c.global_position.distance_to(pos)
+		if dist < radius * 1.2:
+			if c.driver != null and not c.driver_dead:
+				c.driver_dead = true
+				c.driver.rotation.x = -0.9
+				_blood(c.global_position + Vector3(0, 1.3, 0))
+			if dist < radius * 0.55:
+				_on_car_exploded(c)
+			elif not c.burning:
+				c.ignite()
+				c.exploded.connect(_on_car_exploded, CONNECT_ONE_SHOT)
+	for o in police.officers.duplicate():
+		if o["node"].global_position.distance_to(pos) < radius:
+			o["node"].rotation.x = -PI / 2.0
+			o["node"].position.y = 0.2
+			police.officers.erase(o)
+	for f in fleeing.duplicate():
+		if f["node"].global_position.distance_to(pos) < radius:
+			f["node"].rotation.x = -PI / 2.0
+			fleeing.erase(f)
+			_blood(f["node"].global_position + Vector3(0, 0.3, 0))
+	var dl := luke.global_position.distance_to(pos)
+	if dl < radius * 1.2:
+		hurt_luke(120.0 * (1.0 - dl / (radius * 1.2)) + 20.0, "caught in the blast")
+	_raise_heat(5, "Explosion")
+	shake = 0.6
