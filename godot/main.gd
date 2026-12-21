@@ -21,6 +21,30 @@ var hud_hint: Label
 var toast: Label
 var toast_t := 0.0
 var near_site: Dictionary = {}
+# --- hunting ---
+const HERDS := {
+	"low": ["doe", "doe", "doe", "doe", "young", "young", "doe", "young"],
+	"ridge": ["doe", "young", "young", "mature", "mature", "mature"],
+	"cedar": ["trophy", "mature", "mature", "mature", "mature", "young"],
+}
+const MAG := 20
+var deer: Array[Deer] = []
+var ammo_mag := MAG
+var ammo_reserve := 60
+var fire_cd := 0.0
+var reload_t := 0.0
+var aiming := false
+var carried: Dictionary = {}          # {} or {role, payout, label}
+var trunk: Array = []
+const TRUNK_SLOTS := 4
+var harvest_hold := 0.0
+var harvest_target: Deer = null
+var hud_ammo: Label
+var cross: Label
+var tracers: Array = []
+var prev_r := false
+var hunt_hit_log := ""
+
 var car: Car
 enum Mode { FOOT, OPENING_IN, DRIVING, OPENING_OUT }
 var mode := Mode.FOOT
@@ -28,6 +52,8 @@ var door_timer := 0.0
 var hud_speed: Label
 var luke_shape: CollisionShape3D
 var selftest := false
+var hunttest := false
+var at_deer := false
 var tick := 0
 var last_mouse_ms := 0
 var shot_path := ""
@@ -44,6 +70,10 @@ func _ready() -> void:
 		elif a.begins_with("--at="):
 			var p := a.substr(5).split(",")
 			start_override = Vector3(float(p[0]), 0.1, float(p[1]))
+		elif a == "--atdeer":
+			at_deer = true
+		elif a == "--hunttest":
+			hunttest = true
 		elif a == "--selftest":
 			selftest = true
 		elif a.begins_with("--pitch="):
@@ -58,6 +88,12 @@ func _ready() -> void:
 	_colliders()
 	_luke()
 	_car()
+	_deer()
+	if at_deer:
+		var dd := deer[deer.size() - 1]
+		dd.freeze = true
+		luke.position = dd.global_position + Vector3(0, 0, 5)
+		yaw = 0.0
 	_hud(driver)
 	if shot_path == "":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -200,6 +236,16 @@ func _car() -> void:
 	car.rotation.y = bay["yaw"]
 	add_child(car)
 
+func _deer() -> void:
+	for z in world_data["zones"]:
+		var herd: Array = HERDS.get(z["id"], ["doe"])
+		var n := int(round(herd.size() * 1.5))
+		for i in n:
+			var d := Deer.new()
+			d.setup(herd[i % herd.size()], Vector2(z["x"], z["z"]), float(z["r"]))
+			add_child(d)
+			deer.append(d)
+
 func _part(parent: Node, mesh: Mesh, pos: Vector3, scale: Vector3, mat: Material) -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
@@ -215,6 +261,10 @@ func _hud(driver: String) -> void:
 	hud_cash = _label(layer, Vector2(20, 16), 28)
 	hud_place = _label(layer, Vector2(20, 54), 18)
 	hud_speed = _label(layer, Vector2(1100, 640), 34)
+	hud_ammo = _label(layer, Vector2(1000, 600), 26)
+	cross = _label(layer, Vector2(632, 346), 28)
+	cross.text = "+"
+	cross.visible = false
 	hud_hint = _label(layer, Vector2(0, 640), 22)
 	hud_hint.size = Vector2(1280, 40)
 	hud_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -248,6 +298,51 @@ func _unhandled_input(ev: InputEvent) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	elif ev is InputEventMouseButton and ev.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _hunttest_step() -> void:
+	tick += 1
+	var target: Deer = null
+	for d in deer:
+		if d.role == "trophy":
+			target = d
+	match tick:
+		5:
+			var t := target.global_position
+			luke.global_position = Vector3(t.x + 18.0, 0.0, t.z)
+			luke.velocity = Vector3.ZERO
+			print("TEST start cash=", cash, " deer=", deer.size(), " trophy at ", t)
+		8:
+			var o := luke.global_position + Vector3(0, 1.5, 0)
+			var dd := (target.hit_center() - o).normalized()
+			fire_ray(o, dd, 80.0)
+			print("TEST shot: ", hunt_hit_log, " dead=", target.dead)
+		40:
+			luke.global_position = target.global_position + Vector3(2.0, 0, 0)
+		42:
+			Input.action_press("interact")
+		160:
+			print("TEST carried=", carried)
+			Input.action_release("interact")
+			luke.global_position = car.global_position + Vector3(3.0, 0, 0)
+		165:
+			Input.action_press("interact")
+		167:
+			Input.action_release("interact")
+			print("TEST trunk=", trunk.size(), " carried empty=", carried.is_empty())
+			var b := _site_by_id("butcher")
+			luke.global_position = Vector3(b["x"], 0.0, b["z"])
+		175:
+			Input.action_press("interact")
+		177:
+			Input.action_release("interact")
+			print("TEST cash after sale=", cash, " trunk=", trunk.size())
+			get_tree().quit()
+
+func _site_by_id(id: String) -> Dictionary:
+	for s in world_data["sites"]:
+		if s["id"] == id:
+			return s
+	return {}
 
 func _selftest_step() -> void:
 	tick += 1
@@ -286,6 +381,8 @@ func _selftest_step() -> void:
 			get_tree().quit()
 
 func _physics_process(dt: float) -> void:
+	if hunttest:
+		_hunttest_step()
 	if selftest:
 		_selftest_step()
 	match mode:
@@ -294,6 +391,7 @@ func _physics_process(dt: float) -> void:
 		Mode.DRIVING, Mode.OPENING_OUT:
 			luke.global_position = car.global_position
 	_door_logic(dt)
+	_hunt(dt)
 	_update_camera(dt)
 	_site_logic()
 	_hud_update(dt)
@@ -323,8 +421,70 @@ func _foot(dt: float) -> void:
 func _near_door() -> bool:
 	return Vector2(luke.position.x - car.door_point().x, luke.position.z - car.door_point().z).length() < 2.4
 
+func _nearest_carcass() -> Deer:
+	var best: Deer = null
+	var bd := 3.2
+	for d in deer:
+		if d.dead and not d.harvested:
+			var dist := Vector2(luke.position.x - d.global_position.x, luke.position.z - d.global_position.z).length()
+			if dist < bd:
+				bd = dist
+				best = d
+	return best
+
+func _near_car() -> bool:
+	return Vector2(luke.position.x - car.global_position.x, luke.position.z - car.global_position.z).length() < 4.0
+
+func _butcher_near() -> bool:
+	return not near_site.is_empty() and near_site["id"] in ["butcher", "shop_verde"]
+
+func _sell_all() -> void:
+	var total := 0
+	var count := 0
+	for c in trunk:
+		total += int(c["payout"])
+		count += 1
+	if not carried.is_empty():
+		total += int(carried["payout"])
+		count += 1
+		carried = {}
+	trunk.clear()
+	if count == 0:
+		say("Butcher: bring me carcasses (hunt deer in the forest zones)")
+		return
+	cash += total
+	say("Butcher paid %s EUR for %d carcass%s" % [_fmt(total), count, "" if count == 1 else "es"])
+
+func _load_trunk() -> void:
+	if trunk.size() >= TRUNK_SLOTS:
+		say("Trunk is full (%d/%d)" % [TRUNK_SLOTS, TRUNK_SLOTS])
+		return
+	trunk.append(carried)
+	carried = {}
+	say("Loaded into the trunk (%d/%d)" % [trunk.size(), TRUNK_SLOTS])
+
 func _door_logic(dt: float) -> void:
-	if mode == Mode.FOOT and Input.is_action_just_pressed("interact") and _near_door() and near_site.is_empty():
+	# harvest (hold E next to a carcass)
+	harvest_target = _nearest_carcass() if mode == Mode.FOOT and carried.is_empty() else null
+	if harvest_target != null and Input.is_action_pressed("interact"):
+		harvest_hold += dt
+		if harvest_hold >= 1.5:
+			carried = {"role": harvest_target.role, "payout": harvest_target.payout(), "label": harvest_target.label()}
+			harvest_target.harvested = true
+			harvest_target.visible = false
+			harvest_hold = 0.0
+			say("Harvested a %s. Carry it to the Charger trunk or the butcher" % carried["label"])
+		return
+	harvest_hold = 0.0
+	var pressed := Input.is_action_just_pressed("interact")
+	if mode == Mode.FOOT and pressed:
+		if _butcher_near():
+			_sell_all()
+			return
+		if not carried.is_empty() and _near_car():
+			_load_trunk()
+			return
+	if mode == Mode.FOOT and pressed and _near_door() and near_site.is_empty():
 		mode = Mode.OPENING_IN
 		car.door_target = 1.0
 		say("Opening the door...")
@@ -350,6 +510,101 @@ func _door_logic(dt: float) -> void:
 		car.door_target = 0.0
 	elif mode == Mode.DRIVING and Input.is_action_just_pressed("interact"):
 		say("Slow down before you get out")
+
+func _hunt(dt: float) -> void:
+	for d in deer:
+		d.tick(dt, luke.position)
+	fire_cd = max(0.0, fire_cd - dt)
+	var foot := mode == Mode.FOOT and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	aiming = foot and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	cam.fov = lerp(cam.fov, 38.0 if aiming else 70.0, min(1.0, 10.0 * dt))
+	cross.visible = foot
+	var r_now := Input.is_physical_key_pressed(KEY_R)
+	if foot and r_now and not prev_r and reload_t <= 0.0 and ammo_mag < MAG and ammo_reserve > 0:
+		reload_t = 1.6
+	prev_r = r_now
+	if reload_t > 0.0:
+		reload_t -= dt
+		if reload_t <= 0.0:
+			var take: int = min(MAG - ammo_mag, ammo_reserve)
+			ammo_mag += take
+			ammo_reserve -= take
+	if foot and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and fire_cd <= 0.0 and reload_t <= 0.0:
+		if ammo_mag > 0:
+			fire_rifle()
+		else:
+			fire_cd = 0.4
+			say("Click - empty. Press R to reload" if ammo_reserve > 0 else "Out of ammo - buy more at a weapons store")
+	if foot and (aiming or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
+		luke_model.rotation.y = lerp_angle(luke_model.rotation.y, yaw + PI, min(1.0, 14.0 * dt))
+	for t in tracers.duplicate():
+		t["life"] -= dt
+		if t["life"] <= 0.0:
+			t["node"].queue_free()
+			tracers.erase(t)
+
+func fire_rifle() -> void:
+	ammo_mag -= 1
+	fire_cd = 1.1
+	var origin := cam.global_position
+	var dir := -cam.global_transform.basis.z
+	# a tiny bit of spread
+	dir = (dir + Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * 0.0012).normalized()
+	fire_ray(origin, dir, 80.0)
+
+func fire_ray(origin: Vector3, dir: Vector3, vital: float) -> void:
+	var space := get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * 400.0)
+	q.exclude = [luke.get_rid(), car.get_rid()]
+	var hit := space.intersect_ray(q)
+	var max_t := 400.0
+	if not hit.is_empty():
+		max_t = origin.distance_to(hit["position"])
+	var best: Deer = null
+	var best_t := max_t
+	for d in deer:
+		if d.dead:
+			continue
+		var c := d.hit_center() - origin
+		var t := c.dot(dir)
+		if t < 0.0 or t > best_t:
+			continue
+		var closest := (origin + dir * t).distance_to(d.hit_center())
+		if closest <= d.hit_radius():
+			best = d
+			best_t = t
+	var end := origin + dir * best_t
+	_tracer(luke.global_position + Vector3(0, 1.4, 0) + dir * 0.6, end)
+	if best != null:
+		var killed := best.damage(vital)
+		hunt_hit_log = "hit %s killed=%s" % [best.role, killed]
+		for d in deer:
+			if d != best and not d.dead and d.global_position.distance_to(best.global_position) < 70.0:
+				d.spook(best.global_position, 12.0)
+		if killed:
+			say("%s down. Hold E beside it to harvest (%d EUR)" % [best.label(), best.payout()])
+		else:
+			say("Wounded - it is running")
+	else:
+		for d in deer:
+			if not d.dead and d.global_position.distance_to(end) < 50.0:
+				d.spook(end, 8.0)
+
+func _tracer(a: Vector3, b: Vector3) -> void:
+	var mi := MeshInstance3D.new()
+	var im := ImmediateMesh.new()
+	mi.mesh = im
+	im.surface_begin(Mesh.PRIMITIVE_LINES)
+	im.surface_add_vertex(a)
+	im.surface_add_vertex(b)
+	im.surface_end()
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = Color(1.0, 0.9, 0.55)
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	tracers.append({"node": mi, "life": 0.08})
 
 func _update_camera(dt: float) -> void:
 	if car != null and (mode == Mode.DRIVING or mode == Mode.OPENING_OUT):
@@ -381,16 +636,31 @@ func _site_logic() -> void:
 		if d < max(float(s["r"]), 7.0) and d < best:
 			best = d
 			near_site = s
-	if near_site.is_empty():
+	if harvest_target != null:
+		hud_hint.text = "Hold E - harvest %s (%d EUR)  [%d%%]" % [harvest_target.label(), harvest_target.payout(), int(harvest_hold / 1.5 * 100.0)]
+	elif not carried.is_empty() and _near_car():
+		hud_hint.text = "E - load %s into the trunk" % carried["label"]
+	elif near_site.is_empty():
 		hud_hint.text = "E - open the Charger door" if _near_door() else ""
 	else:
 		hud_hint.text = "E — %s" % near_site["name"]
-		if Input.is_action_just_pressed("interact"):
+		if _butcher_near():
+			hud_hint.text = "E - sell carcasses to the butcher"
+		elif Input.is_action_just_pressed("interact") and harvest_target == null:
 			say("%s (%s) — interiors and shopping come in the next iteration" % [near_site["name"], near_site["kind"]])
 
 func _hud_update(dt: float) -> void:
 	hud_cash.text = "%s EUR" % _fmt(cash)
 	hud_speed.text = ("%d km/h" % int(car.kmh())) if mode == Mode.DRIVING else ""
+	var ammo_txt := "Rifle  %d / %d" % [ammo_mag, ammo_reserve]
+	if reload_t > 0.0:
+		ammo_txt = "Reloading..."
+	var load_txt := ""
+	if not carried.is_empty():
+		load_txt = "\nCarrying: %s" % carried["label"]
+	if not trunk.is_empty():
+		load_txt += "\nTrunk: %d/%d  (%s EUR)" % [trunk.size(), TRUNK_SLOTS, _fmt(_trunk_value())]
+	hud_ammo.text = ammo_txt + load_txt
 	var zone := ""
 	for z in world_data["zones"]:
 		if Vector2(luke.position.x - z["x"], luke.position.z - z["z"]).length() < z["r"]:
@@ -404,6 +674,12 @@ func _hud_update(dt: float) -> void:
 	if shot_path != "" and frames == 90:
 		get_viewport().get_texture().get_image().save_png(shot_path)
 		get_tree().quit()
+
+func _trunk_value() -> int:
+	var v := 0
+	for c in trunk:
+		v += int(c["payout"])
+	return v
 
 func _fmt(n: int) -> String:
 	var s := str(n)

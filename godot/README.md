@@ -6,6 +6,7 @@ Keys: WASD move · Shift run · Space jump · mouse look · E interact · Esc re
 ## Iterations
 1. **City on foot** — the real Costa Lucena (exported from the web game), Luke walking, 50 000 EUR, site prompts.
 2. **Charger** — the Hellride (exported from the web model) in the garage. E at the door: the door opens, only then Luke gets in. WASD drive, Space handbrake, E to get out (below 8 km/h). Scripted check: `godot/run.sh -- --selftest`.
+3. **Deer hunting** — 30 deer in the three zones (Low Pines, Ridge Line, High Cedar). Mouse: left fire, right aim, R reload (rifle 20 rounds, 60 reserve). Hold E at a carcass to harvest it (doe 220, young buck 360, mature 520, trophy 1100 EUR), E at the Charger to load the 4-slot trunk, E at the butcher (Verde Reach) to sell. Scripted check: `godot/run.sh -- --hunttest`.
 
 ## City data
 `godot/world/costa_lucena.glb` + `world.json` are generated from the web game's world by
