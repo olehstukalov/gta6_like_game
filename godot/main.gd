@@ -1385,6 +1385,8 @@ func _on_car_exploded(c: Car) -> void:
 		luke_shape.disabled = false
 
 func _explode(pos: Vector3, radius: float) -> void:
+	if boomtest:
+		print("BOOM at ", pos, " cars near: ", _all_cars().filter(func(c): return c.global_position.distance_to(pos) < 12.0).map(func(c): return c.name))
 	# visual
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
