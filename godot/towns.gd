@@ -86,19 +86,14 @@ func _town(t: Dictionary) -> void:
 	for r in rs:
 		_road(r, 12.0)
 		Car.all_roads.append(r)
-	# blocks between the streets
-	for bx in [-1, 0, 1]:
-		for bz in [-1, 0, 1]:
-			var ox: float = cx + bx * 60.0
-			var oz: float = cz + bz * 60.0
-			if bx == 0 and bz == 0:
-				_plaza(ox, oz, t)
+	# blocks sit between the streets (streets are at -60, 0, +60)
+	for bx in [-90.0, -30.0, 30.0, 90.0]:
+		for bz in [-90.0, -30.0, 30.0, 90.0]:
+			if bx == -30.0 and bz == -30.0:
+				_plaza(cx + bx, cz + bz, t)
 				continue
-			_block(ox + 30.0 * (1 if bx >= 0 else -1) * 0.0, oz, t, bx, bz)
-	# outer ring of blocks beyond the grid edge
-	for k in [-1, 1]:
-		_block(cx + k * 120.0, cz, t, 2 * k, 0)
-		_block(cx, cz + k * 120.0, t, 0, 2 * k)
+			var ring := 1 if (absf(bx) > 60.0 or absf(bz) > 60.0) else 0
+			_block(cx + bx, cz + bz, t, ring, 0)
 	var lab := Label3D.new()
 	lab.text = String(t["name"]).to_upper()
 	lab.font_size = 360

@@ -24,6 +24,8 @@ var jump_buffer := 0.0
 var ground_grace := 0.0
 var airport: Airport = null
 var towns: Towns = null
+var peds: Peds = null
+var gun := "rifle"
 var cam_dist := 5.5
 var cam_dist_override := 0.0
 var hud_layer: CanvasLayer
@@ -68,6 +70,7 @@ const HERDS := {
 	"cedar": ["trophy", "mature", "mature", "mature", "mature", "young"],
 }
 const MAG := 20
+const GUN_KEYS := {KEY_3: "scout", KEY_4: "heavy", KEY_5: "shotgun", KEY_6: "pistol"}
 var deer: Array[Deer] = []
 var ammo_mag := MAG
 var ammo_reserve := 60
@@ -106,6 +109,7 @@ var shoptest := false
 var traffictest := false
 var policetest := false
 var boomtest := false
+var newtest := false
 var t_start: Array = []
 var debug_menu := ""
 var at_deer := false
@@ -136,6 +140,8 @@ func _ready() -> void:
 			at_deer = true
 		elif a.begins_with("--menu="):
 			debug_menu = a.substr(7)
+		elif a == "--newtest":
+			newtest = true
 		elif a == "--boomtest":
 			boomtest = true
 		elif a == "--policetest":
@@ -352,6 +358,9 @@ func _car() -> void:
 	towns = Towns.new()
 	add_child(towns)
 	towns.build(self)
+	peds = Peds.new()
+	add_child(peds)
+	peds.build(self)
 
 func _deer() -> void:
 	for z in world_data["zones"]:
@@ -441,6 +450,136 @@ func _unhandled_input(ev: InputEvent) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	elif remote == null and ev is InputEventMouseButton and ev.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _t_enter(c: Car) -> void:
+	car = c
+	luke.global_position = c.door_point()
+	mode = Mode.OPENING_IN
+	c.door_target = 1.0
+
+func _t_leave() -> void:
+	car.driven = false
+	mode = Mode.FOOT
+	luke.visible = true
+	luke_shape.disabled = false
+	car = charger
+	Input.action_release("move_forward")
+	Input.action_release("move_back")
+
+func _newtest_step() -> void:
+	tick += 1
+	var ap: Array = airport.aircraft
+	if tick == 3:
+		for mk in Marque.SPECS:
+			var tc := Car.new()
+			tc.setup(mk)
+			print("TEST marque ", mk, " wheels=", tc.spins.size(), " paint=", tc.paint_mats.size(), " kw=", tc.kw, " top=", int(tc.top_ms * 3.6))
+			tc.free()
+		print("TEST towns roads=", Car.all_roads.size(), " cars=", traffic.size(), " aircraft=", ap.size(), " tanks=", airport.tanks.size(), " peds=", peds.list.size())
+		cash = 300000
+		for row in _dealer_rows()["rows"]:
+			if str(row["text"]).begins_with("Nox"):
+				row["act"].call()
+		print("TEST dealer cash=", cash, " owned=", owned_cars, " traffic=", traffic.size())
+		var p0: Dictionary = peds.list[0]
+		var pn: Node3D = p0["node"]
+		luke.global_position = pn.global_position + Vector3(8, 0.1, 0)
+		var o := pn.global_position + Vector3(8, 1.15, 0)
+		fire_ray(o, (pn.global_position + Vector3(0, 1.15, 0) - o).normalized(), 80.0)
+		print("TEST ped dead=", p0["dead"], " heat=", heat, " killed=", peds.killed)
+		weapons_owned.append("shotgun")
+		_set_gun("shotgun")
+		ammo_mag = 8
+		cam.global_position = luke.global_position + Vector3(0, 1.5, 0)
+		fire_rifle()
+		print("TEST shotgun mag=", ammo_mag, " cd=", fire_cd, " gun=", gun)
+		var hel: Aircraft = ap[4]
+		_explode(hel.global_position + Vector3(0, 1, 0), 9.0)
+	if tick == 100:
+		var hel: Aircraft = ap[4]
+		print("TEST heli rocket blast: wrecked=", hel.wrecked, " pilot dead=", hel.driver_dead)
+		_t_enter(airport.tanks[0])
+	if tick == 100 + 90:
+		print("TEST tank enter: mode=", mode, " driven=", car.driven, " heat=", heat, " kind=", car.kind)
+		Input.action_press("move_forward")
+		prev_pos_test = car.global_position
+	if tick == 100 + 90 + 180:
+		Input.action_release("move_forward")
+		print("TEST tank drove ", int(car.global_position.distance_to(prev_pos_test)), " m")
+		cam.global_position = car.global_position + Vector3(0, 3, 0)
+		fire_cannon(car as Tank)
+		print("TEST tank fired cd=", (car as Tank).cannon_cd, " heat=", heat)
+		_t_leave()
+	if tick == 400:
+		var a0: Aircraft = ap[0]
+		var okp := _shoot_car(a0, a0.to_global(Vector3(0, float(a0.cfg["r"]) * 1.5, -float(a0.cfg["len"]) / 2.0 + 1.0)))
+		print("TEST parked pilot shot=", okp, " dead=", a0.driver_dead, " burning=", a0.burning)
+	if tick == 400 + 600:
+		var a0: Aircraft = ap[0]
+		print("TEST parked airliner wrecked=", a0.wrecked)
+		_t_enter(ap[2])
+	if tick == 1000 + 120:
+		var a: Aircraft = car as Aircraft
+		print("TEST plane enter: mode=", mode, " driven=", a.driven, " pilot out=", a.driver == null)
+	if tick > 1120 and tick < 1120 + 5800 and car is Aircraft and car.driven:
+		var a: Aircraft = car as Aircraft
+		match fly_phase:
+			0:
+				a.thr = 1.0
+				if a.speed_a > float(a.cfg["rot"]):
+					Input.action_press("move_back")
+				if a.global_position.y > 100.0:
+					fly_phase = 1
+			1:
+				Input.action_release("move_back")
+				if a.pitch_a > 0.02:
+					Input.action_press("move_forward")
+				else:
+					Input.action_release("move_forward")
+					fly_phase = 2
+			2:
+				a.thr = 0.3
+				if a.pitch_a > -0.1:
+					Input.action_press("move_forward")
+				else:
+					Input.action_release("move_forward")
+					fly_phase = 3
+			3:
+				if a.global_position.y < 14.0 and a.pitch_a < 0.04:
+					Input.action_press("move_back")
+				elif a.global_position.y < 14.0:
+					Input.action_release("move_back")
+					a.thr = 0.0
+				if a.on_ground:
+					print("TEST landed speed=", int(a.speed_a), " wrecked=", a.wrecked)
+					fly_phase = 4
+			4:
+				a.thr = 0.0
+				Input.action_release("move_back")
+				if a.speed_a < 3.0:
+					print("TEST rolled out at x=", int(a.global_position.x))
+					tick = 1120 + 5800 - 1
+		if tick % 300 == 0:
+			print("TEST fly t=", tick, " spd=", int(a.speed_a), " alt=", int(a.global_position.y), " ground=", a.on_ground, " pitch=", snappedf(a.pitch_a, 0.01), " x=", int(a.global_position.x))
+		if a.wrecked:
+			print("TEST plane crashed at tick ", tick)
+			get_tree().quit()
+	if tick == 1120 + 5800:
+		var a: Aircraft = car as Aircraft
+		print("TEST flight end alt=", int(a.global_position.y), " ground=", a.on_ground, " wrecked=", a.wrecked)
+		Input.action_release("move_back")
+		a.driven = false
+		var o: Aircraft = ap[9]
+		o.driven = false
+		var okc := _shoot_car(o, o.to_global(Vector3(0, float(o.cfg["r"]) * 1.5, -float(o.cfg["len"]) / 2.0 + 1.0)))
+		print("TEST airborne pilot shot=", okc, " alt=", int(o.global_position.y), " crashing=", o.crashing)
+	if tick == 1120 + 5800 + 1500:
+		var o: Aircraft = ap[9]
+		print("TEST orbiter wrecked=", o.wrecked, " alt=", int(o.global_position.y))
+		get_tree().quit()
+
+var prev_pos_test := Vector3.ZERO
+var fly_phase := 0
 
 func _boomtest_step() -> void:
 	tick += 1
@@ -633,6 +772,8 @@ func _physics_process(dt: float) -> void:
 	boost_t = max(0.0, boost_t - dt)
 	if boomtest:
 		_boomtest_step()
+	if newtest:
+		_newtest_step()
 	if policetest:
 		_policetest_step()
 	if traffictest:
@@ -651,6 +792,8 @@ func _physics_process(dt: float) -> void:
 	_door_logic(dt)
 	_hunt(dt)
 	_people_tick(dt)
+	if peds != null:
+		peds.tick(dt)
 	police.tick(dt)
 	_health_tick(dt)
 	_update_camera(dt)
@@ -844,6 +987,11 @@ func _hunt(dt: float) -> void:
 	rocket_cd = max(0.0, rocket_cd - dt)
 	if Input.is_physical_key_pressed(KEY_1):
 		weapon = 1
+		_set_gun("rifle")
+	for kc in GUN_KEYS:
+		if Input.is_physical_key_pressed(kc) and GUN_KEYS[kc] in weapons_owned:
+			weapon = 1
+			_set_gun(GUN_KEYS[kc])
 	if Input.is_physical_key_pressed(KEY_2) and "rocket" in weapons_owned:
 		weapon = 2
 	_projectiles_tick(dt)
@@ -853,14 +1001,14 @@ func _hunt(dt: float) -> void:
 	sight.visible = first_person and aiming and weapon == 1
 	cross.visible = foot and not sight.visible
 	var r_now := Input.is_physical_key_pressed(KEY_R)
-	if foot and r_now and not prev_r and reload_t <= 0.0 and ammo_mag < MAG and ammo_reserve > 0:
+	if foot and r_now and not prev_r and reload_t <= 0.0 and gun != "heavy" and ammo_mag < _gun_mag() and ammo_reserve > 0:
 		reload_t = 1.6
 		view.sound("bolt")
 	prev_r = r_now
 	if reload_t > 0.0:
 		reload_t -= dt
 		if reload_t <= 0.0:
-			var take: int = min(MAG - ammo_mag, ammo_reserve)
+			var take: int = min(_gun_mag() - ammo_mag, ammo_reserve)
 			ammo_mag += take
 			ammo_reserve -= take
 	if mode == Mode.DRIVING and car is Tank:
@@ -875,7 +1023,7 @@ func _hunt(dt: float) -> void:
 			rocket_cd = 0.5
 			say("No rockets left")
 	elif foot and weapon == 1 and button_down(MOUSE_BUTTON_LEFT) and fire_cd <= 0.0 and reload_t <= 0.0:
-		if ammo_mag > 0:
+		if (ammo_marksman > 0) if gun == "heavy" else (ammo_mag > 0):
 			fire_rifle()
 		else:
 			fire_cd = 0.4
@@ -888,15 +1036,36 @@ func _hunt(dt: float) -> void:
 			t["node"].queue_free()
 			tracers.erase(t)
 
+func _gun_stats() -> Dictionary:
+	return gdata["weapons"][gun]
+
+func _gun_mag() -> int:
+	return int(_gun_stats()["mag"])
+
+func _set_gun(id: String) -> void:
+	if gun == id:
+		return
+	gun = id
+	ammo_mag = mini(ammo_mag, _gun_mag())
+	reload_t = 0.0
+	say(String(_gun_stats()["name"]))
+
 func fire_rifle() -> void:
+	var st := _gun_stats()
 	view.fire()
-	ammo_mag -= 1
-	fire_cd = 1.1
+	if gun == "heavy":
+		ammo_marksman -= 1
+	else:
+		ammo_mag -= 1
+	fire_cd = float(st["cycle"])
 	var origin := cam.global_position
-	var dir := -cam.global_transform.basis.z
-	# a tiny bit of spread
-	dir = (dir + Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * 0.0012).normalized()
-	fire_ray(origin, dir, 80.0)
+	var base := -cam.global_transform.basis.z
+	var spread: float = float(st["spread"])
+	for i in int(st["pellets"]):
+		var dir := (base + Vector3(randf_range(-1, 1), randf_range(-1, 1), randf_range(-1, 1)) * spread).normalized()
+		fire_ray(origin, dir, float(st["vital"]) if int(st["pellets"]) == 1 else float(st["vital"]) * 0.45)
+	if float(st["noise"]) > 0.0:
+		view.sound("blast", -14.0)
 
 func fire_ray(origin: Vector3, dir: Vector3, vital: float) -> void:
 	var space := get_world_3d().direct_space_state
@@ -922,7 +1091,17 @@ func fire_ray(origin: Vector3, dir: Vector3, vital: float) -> void:
 		if closest <= d.hit_radius():
 			best = d
 			best_t = t
+	var ped_hit: Dictionary = {}
+	if peds != null:
+		peds.alarm(luke.global_position, 60.0)
+		ped_hit = peds.ray(origin, dir, best_t)
+		if not ped_hit.is_empty():
+			best = null
+			best_t = ped_hit["t"]
+			car_hit = null
 	var end := origin + dir * best_t
+	if not ped_hit.is_empty():
+		peds.die(ped_hit["p"], end, "Pedestrian shot")
 	if best == null and car_hit != null:
 		if _shoot_car(car_hit, hit["position"]):
 			say("Driver shot")
@@ -1035,7 +1214,9 @@ func _hud_update(dt: float) -> void:
 		hud_speed.text = "%d km/h  ALT %d m  THR %d%%" % [int(ac.speed_a * 3.6), int(ac.global_position.y), int(ac.thr * 100.0)]
 	else:
 		hud_speed.text = ("%d km/h" % int(car.kmh())) if mode == Mode.DRIVING else ""
-	var ammo_txt := "Rifle  %d / %d" % [ammo_mag, ammo_reserve]
+	var ammo_txt := "%s  %d / %d" % [_gun_stats()["name"], ammo_mag, ammo_reserve]
+	if gun == "heavy":
+		ammo_txt = "Heavy rifle  %d marksman rounds" % ammo_marksman
 	if weapon == 2:
 		ammo_txt = "Rocket launcher  %d rockets" % rockets
 	if reload_t > 0.0:
@@ -1204,7 +1385,7 @@ func _military_rows() -> Dictionary:
 						else:
 							items[id] = true
 				say("Bought %s" % it["label"])})
-	return {"rows": rows, "footer": "Cash: %s   Hunting ammo: %d   (weapons other than the rifle arrive in a later build)" % [_price(cash), ammo_reserve]}
+	return {"rows": rows, "footer": "Cash: %s   Hunting ammo: %d   (keys: 1 rifle, 2 rockets, 3 scout, 4 heavy, 5 shotgun, 6 pistol)" % [_price(cash), ammo_reserve]}
 
 func _dealer_rows() -> Dictionary:
 	var rows: Array = []
@@ -1289,7 +1470,7 @@ func _garage_rows() -> Dictionary:
 	return {"rows": rows, "footer": "Cash: %s   |   %d kW   %d kg   grip %.2f   100-0 %d m   top %d km/h   0-100 ~%.1f s" % [_price(cash), int(sp["kw"]), int(sp["mass"]), sp["grip"], int(sp["brake"]), int(sp["top"]), zero_100]}
 
 func _save_game() -> void:
-	if shot_path != "" or selftest or hunttest or boomtest or shoptest or policetest or traffictest: return
+	if shot_path != "" or selftest or hunttest or boomtest or newtest or shoptest or policetest or traffictest: return
 	var d := {"best":jobs.best,"orders":jobs.completed,"order":jobs.job if jobs.job in jobs.roles else "", "cash": cash, "trunk": trunk, "ammo_mag": ammo_mag, "ammo_reserve": ammo_reserve, "ammo_marksman": ammo_marksman,
 		"owned": owned_cars, "rockets": rockets, "perf": perf, "paint": paint_id, "bandages": bandages, "items": items, "weapons": weapons_owned}
 	var f := FileAccess.open(save_path, FileAccess.WRITE)
@@ -1449,7 +1630,8 @@ func _shoot_car(c: Car, hit_pos: Vector3) -> bool:
 		return false
 	if local.z < -(float(c.data["length"]) / 2.0 - 1.7) and local.y < 1.25:
 		c.ignite()
-		c.exploded.connect(_on_car_exploded, CONNECT_ONE_SHOT)
+		if not c.exploded.is_connected(_on_car_exploded):
+			c.exploded.connect(_on_car_exploded, CONNECT_ONE_SHOT)
 		say("Engine on fire - 10 seconds to blow")
 		_raise_heat(2, "Vehicle shot")
 		return true
@@ -1491,6 +1673,7 @@ func hurt_luke(amount: float, why: String) -> void:
 	if dead_t > 0.0:
 		return
 	health -= amount
+	view.sound("pain_%d" % (randi() % 3), -6.0)
 	if health <= 0.0:
 		health = 0.0
 		dead_t = 4.0
@@ -1653,7 +1836,10 @@ func _explode(pos: Vector3, radius: float) -> void:
 				_on_car_exploded(c)
 			elif not c.burning:
 				c.ignite()
-				c.exploded.connect(_on_car_exploded, CONNECT_ONE_SHOT)
+				if not c.exploded.is_connected(_on_car_exploded):
+					c.exploded.connect(_on_car_exploded, CONNECT_ONE_SHOT)
+	if peds != null:
+		peds.blast(pos, radius * 1.2)
 	for o in police.officers.duplicate():
 		if o["node"].global_position.distance_to(pos) < radius:
 			o["node"].rotation.x = -PI / 2.0

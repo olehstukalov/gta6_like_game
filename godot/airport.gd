@@ -97,16 +97,17 @@ func _park(type: String, x: float, z: float, yaw: float, hue: float) -> Aircraft
 
 func _aircraft() -> void:
 	var east := -PI / 2.0     # nose along +x
-	_park("airliner", 790, 225, east, 0.55)
-	_park("airliner", 860, 225, east, 0.1)
-	for i in 3:
-		_park("light", 940 + i * 26, 225, east, 0.2 + i * 0.1)
+	# every aircraft gets its own taxi lane so nothing is blocked by the plane in front
+	_park("airliner", 860, 170, east, 0.55)
+	_park("airliner", 790, 232, east, 0.1)
+	_park("light", 940, 197, east, 0.2)
+	_park("light", 940, 268.5, east, 0.3)
 	for i in 2:
-		_park("heli", 1050 + i * 24, 225, east, 0.7)
+		_park("heli", 1050 + i * 24, 255, east, 0.7)
 	# military section
-	_park("jet", 1260, 225, east, 0.3)
-	_park("jet", 1300, 225, east, 0.35)
-	_park("heli", 1345, 225, east, 0.4)
+	_park("jet", 1260, 255, east, 0.3)
+	_park("jet", 1300, 255, east, 0.35)
+	_park("heli", 1345, 255, east, 0.4)
 	# scenery in the air: an airliner and a jet circling the airfield
 	var al := _park("airliner", 1000, 120, east, 0.9)
 	_orbit(al, Vector3(1100, 0, 170), 650.0, 1.0, 330.0, 0.0)

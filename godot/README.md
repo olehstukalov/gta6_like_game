@@ -55,3 +55,10 @@ Press J while standing or stopped to pick an optional job. The minimap is north-
 - `marque.gd`: procedural Kestrel (long sports sedan), Lumen (electric hatch), Arden (luxury coupe), Nox (mid-engine supercar) in the colours from `art/marques/MARQUES.md`; they appear in traffic and in the dealership.
 - Dealerships now sell cars (all 8 models); purchases are delivered near the garage and saved (`owned`).
 - `towns.gd`: six towns (Puerto Alba, San Marcos, Monte Rey, Villa Verde, Costa Brava, Pinar) joined to Costa Lucena by highways, with traffic; ground collider extended to 7000 x 5600 m.
+
+## Iteration 10 — pedestrians, all weapons, human voices, tests
+- `peds.gd`: 40 sidewalk pedestrians; they panic at gunfire/explosions (scream), die when shot, blasted or run over (2 stars).
+- Weapons: 1 rifle, 2 rockets, 3 scout, 4 heavy (marksman rounds), 5 shotgun (8 pellets), 6 pistol - bought at the military store.
+- Voices: generated `pain_*`, `scream_*`, `death`, `shout` clips in `sounds/` (`/tmp/gen_voice.py` recipe: formant synthesis).
+- Tests: `--newtest` covers marques, dealer purchase, ped shot, shotgun, rocket vs helicopter, tank steal/drive/fire, parked and airborne pilot shot, plane takeoff/cruise/landing. Plus `--selftest --hunttest --shoptest --traffictest --policetest --boomtest` (all pass headless).
+- Fixes: town blocks were sitting on the town streets (town traffic could not move); aircraft taxi lanes; double-connect of `exploded` for aircraft.
