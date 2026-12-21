@@ -48,6 +48,8 @@ var cdA := 1.44
 var grip_mul := 1.0
 var brake_decel := 11.0
 var paint_mats: Array[StandardMaterial3D] = []
+var is_aircraft := false
+var chase_dist := 8.5
 
 func setup(k: String) -> void:
 	kind = k

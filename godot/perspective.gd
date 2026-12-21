@@ -191,7 +191,7 @@ func build_cockpit() -> void:
 		piece(dial,Vector3(0,0,.033),Vector3(.018,.018,.006),"aaa49a",1,.6)
 
 func cockpit_tick(g, driving:bool) -> void:
-	cockpit.visible = driving and g.first_person and not g.menu_open
+	cockpit.visible = driving and g.first_person and not g.menu_open and not g.car.is_aircraft and g.car.kind != "tank"
 	if not cockpit.visible: return
 	var seat:Array = g.car.data.driverSeat
 	cockpit.global_transform = g.car.global_transform.translated_local(Vector3(seat[0],seat[1]+.097,seat[2]-.509))

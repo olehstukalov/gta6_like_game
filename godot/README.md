@@ -44,3 +44,9 @@ Press J while standing or stopped to pick an optional job. The minimap is north-
 - Low Pines and Ridge Line are suggested hunting grounds. The butcher pays one bonus per accepted order for the requested animal. Walk slowly with Ctrl to avoid alarming deer. Carry a carcass on foot or load it with E. Park within 24 m of Luke at the butcher to sell cargo from the trunk.
 - The Harbour Circuit starts on the road outside the garage. Cross the start in the Charger and pass eight gates in order. Hard collisions cost three seconds. Exiting ends the run. Orders, trunk cargo and the best completed time are saved. Active time trials restart from the board.
 - Run `./run.sh --headless --script res://jobs_test.gd` to check order payout, proximity, gates, penalties and cancellation.
+
+## Iteration 8 — airport, aircraft, tanks (implemented, not yet play-tested)
+- `aircraft.gd`: light plane, airliner, helicopter, military jet; each has a pilot. Open the door (E), pilot is pulled out (even if dead), then fly: Shift/Ctrl throttle, W/S pitch, A/D bank (helicopter: Space/Ctrl climb/descend, W/S forward/back, A/D turn, Shift boost). Brake with Space on the ground.
+- Shooting the cockpit glass kills the pilot; airborne aircraft crashes and explodes, parked ones burn then explode. Rockets destroy aircraft.
+- `airport.gd`: Lucena International east of the city (runway z=170, x 700–1450), terminal, tower, hangars, military section with jets and heli, circling airliner/jet/light plane. Fort Lucena: 4 tanks plus a military helicopter on the pad.
+- `tank.gd`: stealable (3 stars), drivable, turret follows the camera, LMB fires the cannon (explosion at the aim point, 5 stars).

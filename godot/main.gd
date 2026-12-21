@@ -22,6 +22,7 @@ var previous_heading := 0.0
 var landing := 0.0
 var jump_buffer := 0.0
 var ground_grace := 0.0
+var airport: Airport = null
 var cam_dist := 5.5
 var cam_dist_override := 0.0
 var hud_layer: CanvasLayer
@@ -341,6 +342,9 @@ func _car() -> void:
 	car = charger
 	Car.all_roads = world_data["roads"]
 	_spawn_traffic(16)
+	airport = Airport.new()
+	add_child(airport)
+	airport.build(self)
 
 func _deer() -> void:
 	for z in world_data["zones"]:
@@ -691,6 +695,9 @@ func _foot(dt: float) -> void:
 func _all_cars() -> Array:
 	var l: Array = [charger]
 	l.append_array(traffic)
+	if airport != null:
+		l.append_array(airport.aircraft)
+		l.append_array(airport.tanks)
 	return l
 
 func _near_door() -> bool:
@@ -782,7 +789,7 @@ func _door_logic(dt: float) -> void:
 		mode = Mode.OPENING_IN
 		view.sound("latch")
 		car.door_target = 1.0
-		if car.ai:
+		if car.ai or car.driver != null:
 			say("Opening the door...")
 		else:
 			say("Opening the door...")
@@ -791,15 +798,17 @@ func _door_logic(dt: float) -> void:
 		mode = Mode.DRIVING
 		luke.visible = false
 		luke_shape.disabled = true
-		if car.ai:
+		if car.ai or car.driver != null:
 			_pull_out_driver(car)
+			if car.kind == "tank" or car.kind == "jet":
+				_raise_heat(3, "Military vehicle stolen")
 		car.driven = true
 		previous_heading = car.rotation.y
 		yaw = previous_heading
 		pitch = -.085
 		view.sound("latch")
 		car.door_target = 0.0
-		cam_dist = 8.5
+		cam_dist = car.chase_dist
 		toast.text = ""
 	elif mode == Mode.DRIVING and Input.is_action_just_pressed("interact") and car.kmh() < 8.0:
 		mode = Mode.OPENING_OUT
@@ -847,6 +856,11 @@ func _hunt(dt: float) -> void:
 			var take: int = min(MAG - ammo_mag, ammo_reserve)
 			ammo_mag += take
 			ammo_reserve -= take
+	if mode == Mode.DRIVING and car is Tank:
+		var tk := car as Tank
+		tk.aim_turret(yaw, dt)
+		if mouse_active() and button_down(MOUSE_BUTTON_LEFT) and tk.cannon_cd <= 0.0:
+			fire_cannon(tk)
 	if foot and weapon == 2 and button_down(MOUSE_BUTTON_LEFT) and rocket_cd <= 0.0:
 		if rockets > 0:
 			fire_rocket()
@@ -1009,7 +1023,11 @@ func _site_logic() -> void:
 
 func _hud_update(dt: float) -> void:
 	hud_cash.text = "%s EUR" % _fmt(cash)
-	hud_speed.text = ("%d km/h" % int(car.kmh())) if mode == Mode.DRIVING else ""
+	if mode == Mode.DRIVING and car.is_aircraft:
+		var ac := car as Aircraft
+		hud_speed.text = "%d km/h  ALT %d m  THR %d%%" % [int(ac.speed_a * 3.6), int(ac.global_position.y), int(ac.thr * 100.0)]
+	else:
+		hud_speed.text = ("%d km/h" % int(car.kmh())) if mode == Mode.DRIVING else ""
 	var ammo_txt := "Rifle  %d / %d" % [ammo_mag, ammo_reserve]
 	if weapon == 2:
 		ammo_txt = "Rocket launcher  %d rockets" % rockets
@@ -1383,6 +1401,23 @@ func _shoot_car(c: Car, hit_pos: Vector3) -> bool:
 	if c.kind == "charger" and false:
 		return false
 	var local := c.to_local(hit_pos)
+	if c.is_aircraft:
+		var ac := c as Aircraft
+		if c.driver != null and not c.driver_dead and ac.hit_cockpit(local):
+			_blood(hit_pos)
+			ac.kill_pilot()
+			c.driver.rotation.x = -0.9
+			say("Pilot shot - the aircraft is going down" if not ac.on_ground else "Pilot shot")
+			_raise_heat(5, "Pilot shot")
+			return true
+		if local.y < ac.cfg["r"] * 2.2 and absf(local.z) < float(ac.cfg["len"]) * 0.35 and not ac.burning:
+			ac.ignite()
+			say("Aircraft on fire")
+			_raise_heat(3, "Aircraft shot")
+			return true
+		return false
+	if c.kind == "tank":
+		return false
 	if local.z < -(float(c.data["length"]) / 2.0 - 1.7) and local.y < 1.25:
 		c.ignite()
 		c.exploded.connect(_on_car_exploded, CONNECT_ONE_SHOT)
@@ -1471,6 +1506,23 @@ func _respawn(arrested: bool) -> void:
 
 
 # ------------------------------------------------------------------ rockets, fire, explosions
+
+func fire_cannon(tk: Tank) -> void:
+	tk.cannon_cd = 2.2
+	view.fire()
+	var origin := tk.barrel_tip.global_position
+	var dir := -tk.barrel_tip.global_transform.basis.z
+	# the barrel is slaved to the turret, which tracks the camera: aim by the camera ray, shell leaves the muzzle
+	var cdir := -cam.global_transform.basis.z
+	var q := PhysicsRayQueryParameters3D.create(cam.global_position, cam.global_position + cdir * 700.0)
+	q.exclude = [luke.get_rid(), tk.get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	var target: Vector3 = hit["position"] if not hit.is_empty() else cam.global_position + cdir * 700.0
+	_tracer(origin, target)
+	_explode(target, 9.0)
+	tk.pitch_load = -0.03
+	shake = maxf(shake, 0.6)
+	_raise_heat(5, "Tank fired")
 
 func fire_rocket() -> void:
 	view.fire()
