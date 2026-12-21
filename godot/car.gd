@@ -4,6 +4,18 @@ extends CharacterBody3D
 # mild lateral slip (handbrake slides a little more). Tuned from the web game's Charger.
 
 var data: Dictionary
+var kind := "charger"
+var ai := false
+var road: Dictionary = {}
+var road_dir := 1.0
+var turn_cool := 0.0
+var lane := 3.4
+var driver: Node3D = null
+var driver_dead := false
+var stolen := false
+var ai_speed := 13.0
+var blocked_t := 0.0
+static var all_roads: Array = []
 var model: Node3D
 var spins: Array[Node3D] = []
 var pivots: Array[Node3D] = []
@@ -23,12 +35,13 @@ var grip_mul := 1.0
 var brake_decel := 11.0
 var paint_mats: Array[StandardMaterial3D] = []
 
-func setup(kind: String) -> void:
-	data = JSON.parse_string(FileAccess.get_file_as_string("res://cars/%s.json" % kind))
+func setup(k: String) -> void:
+	kind = k
+	data = JSON.parse_string(FileAccess.get_file_as_string("res://cars/%s.json" % k))
 	kw = data.get("kw", 520.0)
 	mass = data.get("mass", 1760.0)
 	top_ms = data.get("top", 79.4)
-	var packed: PackedScene = load("res://cars/%s.glb" % kind)
+	var packed: PackedScene = load("res://cars/%s.glb" % k)
 	model = packed.instantiate()
 	add_child(model)
 	for i in int(data.get("spins", 4)):
@@ -130,6 +143,13 @@ func _physics_process(dt: float) -> void:
 		brk = Input.get_action_strength("move_back")
 		steer_in = Input.get_action_strength("move_left") - Input.get_action_strength("move_right")
 		hand = Input.is_physical_key_pressed(KEY_SPACE)
+	elif ai:
+		var inp := _ai_input(dt)
+		thr = inp.x
+		brk = inp.y
+		steer_in = inp.z
+	else:
+		brk = 1.0 if vel.length() > 0.2 else 0.0
 	var fwd := forward()
 	var right := global_transform.basis.x
 	var vf := vel.dot(fwd)
@@ -177,3 +197,64 @@ func _physics_process(dt: float) -> void:
 		s.rotation.x -= vf / 0.355 * dt
 	for p in pivots:
 		p.rotation.y = steer
+
+
+func _ai_input(dt: float) -> Vector3:
+	# returns (throttle, brake, steer)
+	if road.is_empty() or driver_dead or door_target > 0.0:
+		return Vector3(0, 1, 0)
+	turn_cool = max(0.0, turn_cool - dt)
+	var axis: String = road["axis"]
+	var pos := global_position
+	var along: float = pos.z if axis == "x" else pos.x
+	var across_target: float
+	if axis == "x":
+		across_target = float(road["at"]) + (lane if road_dir < 0.0 else -lane)
+	else:
+		across_target = float(road["at"]) + (lane if road_dir > 0.0 else -lane)
+	if turn_cool <= 0.0:
+		for r2 in all_roads:
+			if r2["axis"] == axis or r2 == road:
+				continue
+			var cross: float = float(r2["at"])
+			var other: float = pos.x if axis == "x" else pos.z
+			if abs(along - cross) < 2.5 and other >= float(r2["from"]) and other <= float(r2["to"]) and float(road["at"]) > -450.0 and float(road["at"]) < 450.0:
+				turn_cool = 5.0
+				if randf() < 0.4:
+					road = r2
+					road_dir = 1.0 if randf() < 0.5 else -1.0
+					return Vector3(0.0, 0.4, 0.0)
+				break
+	var a2 := along + road_dir * 16.0
+	if a2 > float(road["to"]) or a2 < float(road["from"]):
+		road_dir = -road_dir
+		a2 = along + road_dir * 16.0
+	if axis == "x":
+		across_target = float(road["at"]) + (lane if road_dir < 0.0 else -lane)
+	else:
+		across_target = float(road["at"]) + (lane if road_dir > 0.0 else -lane)
+	var target := Vector3(across_target, 0, a2) if axis == "x" else Vector3(a2, 0, across_target)
+	var to_t := target - pos
+	var desired := atan2(-to_t.x, -to_t.z)
+	var err := wrapf(desired - rotation.y, -PI, PI)
+	var speed_goal := ai_speed
+	if abs(err) > 0.5:
+		speed_goal = 5.0
+	# obstacle ahead
+	var space := get_world_3d().direct_space_state
+	var from := pos + Vector3(0, 0.7, 0) + forward() * (float(data["length"]) / 2.0 + 0.2)
+	var q := PhysicsRayQueryParameters3D.create(from, from + forward() * 14.0)
+	q.exclude = [get_rid()]
+	var hit := space.intersect_ray(q)
+	var brake := 0.0
+	if not hit.is_empty():
+		var d: float = from.distance_to(hit["position"])
+		speed_goal = min(speed_goal, max(0.0, (d - 4.0) * 1.2))
+		blocked_t += dt
+	else:
+		blocked_t = 0.0
+	var vf := vel.dot(forward())
+	var thr := 1.0 if vf < speed_goal else 0.0
+	if vf > speed_goal + 1.0:
+		brake = 0.6
+	return Vector3(thr, brake, clamp(err * 1.6, -1.0, 1.0))

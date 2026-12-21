@@ -61,7 +61,12 @@ var tracers: Array = []
 var prev_r := false
 var hunt_hit_log := ""
 
-var car: Car
+var car: Car          # vehicle being driven / targeted
+var charger: Car
+var traffic: Array[Car] = []
+var heat := 0
+var heat_t := 0.0
+var hud_heat: Label
 enum Mode { FOOT, OPENING_IN, DRIVING, OPENING_OUT }
 var mode := Mode.FOOT
 var door_timer := 0.0
@@ -70,6 +75,8 @@ var luke_shape: CollisionShape3D
 var selftest := false
 var hunttest := false
 var shoptest := false
+var traffictest := false
+var t_start: Array = []
 var debug_menu := ""
 var at_deer := false
 var tick := 0
@@ -92,6 +99,8 @@ func _ready() -> void:
 			at_deer = true
 		elif a.begins_with("--menu="):
 			debug_menu = a.substr(7)
+		elif a == "--traffictest":
+			traffictest = true
 		elif a == "--shoptest":
 			shoptest = true
 		elif a == "--hunttest":
@@ -261,13 +270,16 @@ func _luke() -> void:
 	_update_camera(0.0)
 
 func _car() -> void:
-	car = Car.new()
-	car.name = "Charger"
-	car.setup("charger")
+	charger = Car.new()
+	charger.name = "Charger"
+	charger.setup("charger")
 	var bay: Dictionary = world_data["garage"]["bay"]
-	car.position = Vector3(bay["x"], 0.02, bay["z"])
-	car.rotation.y = bay["yaw"]
-	add_child(car)
+	charger.position = Vector3(bay["x"], 0.02, bay["z"])
+	charger.rotation.y = bay["yaw"]
+	add_child(charger)
+	car = charger
+	Car.all_roads = world_data["roads"]
+	_spawn_traffic(16)
 
 func _deer() -> void:
 	for z in world_data["zones"]:
@@ -295,6 +307,8 @@ func _hud(driver: String) -> void:
 	hud_cash = _label(layer, Vector2(20, 16), 28)
 	hud_place = _label(layer, Vector2(20, 54), 18)
 	hud_speed = _label(layer, Vector2(1100, 640), 34)
+	hud_heat = _label(layer, Vector2(1050, 16), 30)
+	hud_heat.add_theme_color_override("font_color", Color(1.0, 0.85, 0.2))
 	hud_ammo = _label(layer, Vector2(1000, 600), 26)
 	cross = _label(layer, Vector2(632, 346), 28)
 	cross.text = "+"
@@ -332,6 +346,36 @@ func _unhandled_input(ev: InputEvent) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	elif ev is InputEventMouseButton and ev.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+func _traffictest_step() -> void:
+	tick += 1
+	if tick == 3:
+		luke.global_position = Vector3(1000, 0, 1000)
+		for c in traffic:
+			t_start.append(c.global_position)
+	if tick == 600:
+		var moved := 0
+		for i in traffic.size():
+			if traffic[i].global_position.distance_to(t_start[i]) > 20.0:
+				moved += 1
+		print("TEST traffic cars=", traffic.size(), " moved>20m=", moved, " speeds=", traffic.map(func(c): return int(c.kmh())))
+		# shoot a driver
+		var c0: Car = traffic[0]
+		var o := c0.global_position + Vector3(6, 1.3, 0)
+		luke.global_position = o + Vector3(0, -1.3, 0)
+		var ok := _shoot_car(c0, c0.global_position + Vector3(0, 1.2, 0))
+		print("TEST driver shot=", ok, " dead=", c0.driver_dead, " heat=", heat)
+	if tick == 640:
+		var c1: Car = traffic[1]
+		luke.global_position = c1.door_exit_point()
+		car = c1
+		print("TEST near door=", _near_door(), " target=", car.name)
+		Input.action_press("interact")
+	if tick == 642:
+		Input.action_release("interact")
+	if tick == 760:
+		print("TEST mode=", mode, " car=", car.name, " ai=", car.ai, " stolen=", car.stolen, " heat=", heat, " fleeing=", fleeing.size())
+		get_tree().quit()
 
 func _shoptest_step() -> void:
 	tick += 1
@@ -385,7 +429,7 @@ func _hunttest_step() -> void:
 		160:
 			print("TEST carried=", carried)
 			Input.action_release("interact")
-			luke.global_position = car.global_position + Vector3(3.0, 0, 0)
+			luke.global_position = charger.global_position + Vector3(3.0, 0, 0)
 		165:
 			Input.action_press("interact")
 		167:
@@ -447,6 +491,8 @@ func _physics_process(dt: float) -> void:
 		_menu_frame(dt)
 		return
 	boost_t = max(0.0, boost_t - dt)
+	if traffictest:
+		_traffictest_step()
 	if shoptest:
 		_shoptest_step()
 	if hunttest:
@@ -460,6 +506,7 @@ func _physics_process(dt: float) -> void:
 			luke.global_position = car.global_position
 	_door_logic(dt)
 	_hunt(dt)
+	_people_tick(dt)
 	_update_camera(dt)
 	_site_logic()
 	_hud_update(dt)
@@ -486,8 +533,26 @@ func _foot(dt: float) -> void:
 		luke_model.rotation.y = lerp_angle(luke_model.rotation.y, atan2(-wish.x, -wish.z) + PI, 12.0 * dt)
 		luke_model.position.y = abs(sin(Time.get_ticks_msec() * 0.012 * (speed / WALK))) * 0.04
 
+func _all_cars() -> Array:
+	var l: Array = [charger]
+	l.append_array(traffic)
+	return l
+
 func _near_door() -> bool:
-	return Vector2(luke.position.x - car.door_point().x, luke.position.z - car.door_point().z).length() < 2.4
+	if mode == Mode.FOOT:
+		var best: Car = null
+		var bd := 2.6
+		for c in _all_cars():
+			var dd := Vector2(luke.position.x - c.door_point().x, luke.position.z - c.door_point().z).length()
+			if dd < bd:
+				bd = dd
+				best = c
+		if best != null:
+			car = best
+			return true
+		car = charger
+		return false
+	return Vector2(luke.position.x - car.door_point().x, luke.position.z - car.door_point().z).length() < 2.6
 
 func _nearest_carcass() -> Deer:
 	var best: Deer = null
@@ -501,7 +566,7 @@ func _nearest_carcass() -> Deer:
 	return best
 
 func _near_car() -> bool:
-	return Vector2(luke.position.x - car.global_position.x, luke.position.z - car.global_position.z).length() < 4.0
+	return Vector2(luke.position.x - charger.global_position.x, luke.position.z - charger.global_position.z).length() < 4.0
 
 func _butcher_near() -> bool:
 	return not near_site.is_empty() and near_site["id"] in ["butcher", "shop_verde"]
@@ -556,12 +621,17 @@ func _door_logic(dt: float) -> void:
 	if mode == Mode.FOOT and pressed and _near_door() and near_site.is_empty():
 		mode = Mode.OPENING_IN
 		car.door_target = 1.0
-		say("Opening the door...")
+		if car.ai:
+			say("Opening the door...")
+		else:
+			say("Opening the door...")
 	elif mode == Mode.OPENING_IN and car.door_open >= 1.0:
 		# only now can Luke get in
 		mode = Mode.DRIVING
 		luke.visible = false
 		luke_shape.disabled = true
+		if car.ai:
+			_pull_out_driver(car)
 		car.driven = true
 		car.door_target = 0.0
 		cam_dist = 8.5
@@ -626,6 +696,9 @@ func fire_ray(origin: Vector3, dir: Vector3, vital: float) -> void:
 	var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * 400.0)
 	q.exclude = [luke.get_rid(), car.get_rid()]
 	var hit := space.intersect_ray(q)
+	var car_hit: Car = null
+	if not hit.is_empty() and hit["collider"] is Car:
+		car_hit = hit["collider"]
 	var max_t := 400.0
 	if not hit.is_empty():
 		max_t = origin.distance_to(hit["position"])
@@ -643,6 +716,9 @@ func fire_ray(origin: Vector3, dir: Vector3, vital: float) -> void:
 			best = d
 			best_t = t
 	var end := origin + dir * best_t
+	if best == null and car_hit != null:
+		if _shoot_car(car_hit, hit["position"]):
+			say("Driver shot")
 	_tracer(luke.global_position + Vector3(0, 1.4, 0) + dir * 0.6, end)
 	if best != null:
 		var killed := best.damage(vital)
@@ -776,7 +852,7 @@ func _spend(n: int) -> bool:
 func _open_site(site: Dictionary) -> void:
 	match str(site["kind"]):
 		"garage":
-			if Vector2(luke.position.x - car.position.x, luke.position.z - car.position.z).length() > 14.0:
+			if Vector2(luke.position.x - charger.position.x, luke.position.z - charger.position.z).length() > 14.0:
 				say("Bring the Charger to the garage bay first")
 				return
 			_menu("%s" % site["name"], _garage_rows, true)
@@ -811,7 +887,7 @@ func _menu_closed() -> void:
 func _menu_frame(dt: float) -> void:
 	if menu_orbit:
 		orbit_a += dt * 0.5
-		cam_pivot.position = car.position + Vector3(0, 0.9, 0)
+		cam_pivot.position = charger.position + Vector3(0, 0.9, 0)
 		cam_pivot.rotation = Vector3(-0.18, orbit_a, 0)
 		cam.position = Vector3(0, 0, 8.0)
 	_hud_update(dt)
@@ -901,10 +977,10 @@ func _spec() -> Dictionary:
 
 func _apply_car() -> void:
 	var sp := _spec()
-	car.set_spec(sp["kw"], sp["mass"], sp["top"] / 3.6, sp["grip"], sp["brake"])
+	charger.set_spec(sp["kw"], sp["mass"], sp["top"] / 3.6, sp["grip"], sp["brake"])
 	for pc in gdata["paint"]:
 		if pc["id"] == paint_id:
-			car.set_paint(Color.hex((int(pc["hex"]) << 8) | 0xff))
+			charger.set_paint(Color.hex((int(pc["hex"]) << 8) | 0xff))
 
 func _garage_rows() -> Dictionary:
 	var rows: Array = []
@@ -959,3 +1035,134 @@ func _load_game() -> void:
 	bandages = int(d.get("bandages", 0))
 	items = d.get("items", {})
 	weapons_owned = d.get("weapons", ["rifle"])
+
+
+# ------------------------------------------------------------------ traffic, people, theft, heat
+
+const TRAFFIC_KINDS := ["hatch", "sedan", "sport", "pickup"]
+
+func _make_human(shirt_c: Color, seated := false) -> Node3D:
+	var h := Node3D.new()
+	var skin := _mat(Color(0.82, 0.62, 0.48))
+	var shirt := _mat(shirt_c)
+	var jeans := _mat(Color(0.2, 0.22, 0.3))
+	_part(h, CapsuleMesh.new(), Vector3(0, 1.15, 0), Vector3(0.5, 0.62, 0.3), shirt)
+	_part(h, SphereMesh.new(), Vector3(0, 1.62, 0), Vector3(0.24, 0.26, 0.24), skin)
+	if not seated:
+		_part(h, CapsuleMesh.new(), Vector3(-0.12, 0.45, 0), Vector3(0.17, 0.9, 0.17), jeans)
+		_part(h, CapsuleMesh.new(), Vector3(0.12, 0.45, 0), Vector3(0.17, 0.9, 0.17), jeans)
+	_part(h, CapsuleMesh.new(), Vector3(-0.32, 1.18, 0), Vector3(0.14, 0.6, 0.14), shirt)
+	_part(h, CapsuleMesh.new(), Vector3(0.32, 1.18, 0), Vector3(0.14, 0.6, 0.14), shirt)
+	return h
+
+func _spawn_traffic(n: int) -> void:
+	var roads: Array = []
+	for r in world_data["roads"]:
+		if r["axis"] == "x" and float(r["at"]) > -450 and float(r["at"]) < 450:
+			roads.append(r)
+		elif r["axis"] == "z" and float(r["at"]) > -100 and float(r["at"]) < 500:
+			roads.append(r)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 12345
+	for i in n:
+		var r: Dictionary = roads[rng.randi() % roads.size()]
+		var c := Car.new()
+		var k: String = TRAFFIC_KINDS[rng.randi() % TRAFFIC_KINDS.size()]
+		c.name = "Traffic%d" % i
+		c.setup(k)
+		c.ai = true
+		c.road = r
+		c.road_dir = 1.0 if rng.randf() < 0.5 else -1.0
+		c.ai_speed = rng.randf_range(10.0, 15.0)
+		var along := rng.randf_range(max(float(r["from"]), -400.0) + 20.0, min(float(r["to"]), 420.0) - 20.0)
+		if r["axis"] == "x":
+			var x: float = float(r["at"]) + (c.lane if c.road_dir < 0.0 else -c.lane)
+			c.position = Vector3(x, 0.0, along)
+			c.rotation.y = 0.0 if c.road_dir < 0.0 else PI
+		else:
+			var z: float = float(r["at"]) + (c.lane if c.road_dir > 0.0 else -c.lane)
+			c.position = Vector3(along, 0.0, z)
+			c.rotation.y = -PI / 2.0 if c.road_dir > 0.0 else PI / 2.0
+		# keep clear of the garage bay
+		if c.position.distance_to(charger.position) < 25.0:
+			c.position.z -= 60.0
+		add_child(c)
+		var d := _make_human(Color.from_hsv(rng.randf(), 0.5, 0.7), true)
+		var seat: Array = c.data["driverSeat"]
+		d.position = Vector3(seat[0], seat[1] - 0.75, seat[2])
+		c.add_child(d)
+		c.driver = d
+		traffic.append(c)
+
+func _pull_out_driver(c: Car) -> void:
+	c.ai = false
+	c.stolen = true
+	if c.driver != null:
+		var d := c.driver
+		var gp := d.global_position
+		c.remove_child(d)
+		add_child(d)
+		d.global_position = c.door_exit_point()
+		d.rotation = Vector3.ZERO
+		d.scale = Vector3.ONE * 1.0
+		d.position.y = 0.0
+		if c.driver_dead:
+			d.rotation.x = -PI / 2.0
+			d.position.y = 0.25
+		else:
+			fleeing.append({"node": d, "t": 0.0, "dir": Vector3(randf_range(-1, 1), 0, randf_range(-1, 1)).normalized()})
+		c.driver = null
+	_raise_heat(1, "Car theft")
+
+var fleeing: Array = []
+
+func _raise_heat(level: int, why: String) -> void:
+	if level > heat:
+		heat = min(5, level)
+		say("Wanted level %d: %s" % [heat, why])
+	heat_t = 60.0
+
+func _people_tick(dt: float) -> void:
+	for f in fleeing.duplicate():
+		f["t"] += dt
+		var n: Node3D = f["node"]
+		n.global_position += f["dir"] * 4.5 * dt
+		n.rotation.y = atan2(-f["dir"].x, -f["dir"].z)
+		if f["t"] > 12.0:
+			n.queue_free()
+			fleeing.erase(f)
+	if heat > 0:
+		heat_t -= dt
+		if heat_t <= 0.0:
+			heat = 0
+			say("You lost the police")
+	hud_heat.text = "".join(["★".repeat(heat), "☆".repeat(5 - heat)]) if heat > 0 else ""
+
+func _shoot_car(c: Car, hit_pos: Vector3) -> bool:
+	# a hit at cabin height kills the driver
+	if c.kind == "charger" or c.driver == null or c.driver_dead:
+		return false
+	var local := c.to_local(hit_pos)
+	if local.y < 0.75 or local.y > 1.8:
+		return false
+	c.driver_dead = true
+	c.driver.rotation.x = -0.9
+	c.driver.rotation.z = 0.3
+	_blood(hit_pos)
+	_raise_heat(5, "Driver shot")
+	return true
+
+func _blood(pos: Vector3) -> void:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.55, 0.02, 0.03)
+	m.roughness = 0.3
+	for i in 7:
+		var mi := MeshInstance3D.new()
+		var sp := SphereMesh.new()
+		sp.radius = randf_range(0.02, 0.07)
+		sp.height = sp.radius * 2.0
+		mi.mesh = sp
+		mi.material_override = m
+		mi.position = pos + Vector3(randf_range(-0.15, 0.15), randf_range(-0.12, 0.12), randf_range(-0.15, 0.15))
+		add_child(mi)
+		get_tree().create_timer(14.0).timeout.connect(mi.queue_free)
