@@ -5,6 +5,7 @@ Keys: WASD move · Shift run · Space jump · mouse look · E interact · Esc re
 
 ## Iterations
 1. **City on foot** — the real Costa Lucena (exported from the web game), Luke walking, 50 000 EUR, site prompts.
+2. **Charger** — the Hellride (exported from the web model) in the garage. E at the door: the door opens, only then Luke gets in. WASD drive, Space handbrake, E to get out (below 8 km/h). Scripted check: `godot/run.sh -- --selftest`.
 
 ## City data
 `godot/world/costa_lucena.glb` + `world.json` are generated from the web game's world by

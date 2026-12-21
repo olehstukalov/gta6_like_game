@@ -1,0 +1,146 @@
+class_name Car
+extends CharacterBody3D
+# Arcade-but-grounded car: power-limited acceleration, speed-sensitive steering,
+# mild lateral slip (handbrake slides a little more). Tuned from the web game's Charger.
+
+var data: Dictionary
+var model: Node3D
+var spins: Array[Node3D] = []
+var pivots: Array[Node3D] = []
+var door_pivot: Node3D
+var door_open := 0.0          # 0 closed .. 1 fully open
+var door_target := 0.0
+var vel := Vector3.ZERO       # world-space velocity (xz)
+var steer := 0.0
+var driven := false
+var kw := 520.0
+var mass := 1760.0
+var top_ms := 79.4
+var wheelbase := 2.97
+var cdA := 1.44
+
+func setup(kind: String) -> void:
+	data = JSON.parse_string(FileAccess.get_file_as_string("res://cars/%s.json" % kind))
+	kw = data.get("kw", 520.0)
+	mass = data.get("mass", 1760.0)
+	top_ms = data.get("top", 79.4)
+	var packed: PackedScene = load("res://cars/%s.glb" % kind)
+	model = packed.instantiate()
+	add_child(model)
+	for i in int(data.get("spins", 4)):
+		var s := model.find_child("spin%d" % i, true, false)
+		if s: spins.append(s)
+	for i in 2:
+		var p := model.find_child("pivot%d" % i, true, false)
+		if p: pivots.append(p)
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = Vector3(data["width"] - 0.1, 1.1, data["length"] - 0.3)
+	cs.shape = box
+	cs.position = Vector3(0, 0.65, 0)
+	add_child(cs)
+	_build_door()
+
+func _build_door() -> void:
+	var seat: Array = data["driverSeat"]
+	var half_w: float = data["width"] / 2.0
+	door_pivot = Node3D.new()
+	door_pivot.name = "DriverDoor"
+	door_pivot.position = Vector3(-half_w + 0.01, 0.0, seat[2] - 0.55)   # hinge at the door's front edge
+	add_child(door_pivot)
+	var mi := MeshInstance3D.new()
+	var b := BoxMesh.new()
+	b.size = Vector3(0.05, 0.78, 1.15)
+	mi.mesh = b
+	mi.position = Vector3(-0.03, 0.85, 0.575)
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.03, 0.03, 0.035)
+	m.metallic = 0.7
+	m.roughness = 0.25
+	mi.material_override = m
+	door_pivot.add_child(mi)
+	var handle := MeshInstance3D.new()
+	var hb := BoxMesh.new()
+	hb.size = Vector3(0.04, 0.04, 0.16)
+	handle.mesh = hb
+	handle.position = Vector3(-0.06, 1.05, 1.0)
+	var hm := StandardMaterial3D.new()
+	hm.albedo_color = Color(0.75, 0.75, 0.78)
+	hm.metallic = 1.0
+	hm.roughness = 0.2
+	handle.material_override = hm
+	door_pivot.add_child(handle)
+
+func door_point() -> Vector3:
+	# world position of the driver's door handle area
+	return door_pivot.global_position + global_transform.basis * Vector3(-0.3, 0.0, 0.55)
+
+func door_exit_point() -> Vector3:
+	return global_position + global_transform.basis * Vector3(-(data["width"] / 2.0 + 0.9), 0.1, data["driverSeat"][2])
+
+func forward() -> Vector3:
+	return -global_transform.basis.z
+
+func kmh() -> float:
+	return vel.length() * 3.6
+
+func _physics_process(dt: float) -> void:
+	# door animation (always runs, even parked)
+	door_open = move_toward(door_open, door_target, dt / 0.65)
+	door_pivot.rotation.y = -deg_to_rad(68.0) * ease(door_open, -1.6) if door_open > 0.0 else 0.0
+	var thr := 0.0
+	var brk := 0.0
+	var steer_in := 0.0
+	var hand := false
+	if driven:
+		thr = Input.get_action_strength("move_forward")
+		brk = Input.get_action_strength("move_back")
+		steer_in = Input.get_action_strength("move_left") - Input.get_action_strength("move_right")
+		hand = Input.is_physical_key_pressed(KEY_SPACE)
+	var fwd := forward()
+	var right := global_transform.basis.x
+	var vf := vel.dot(fwd)
+	var vl := vel.dot(right)
+	# throttle / brake
+	var a := 0.0
+	if thr > 0.0:
+		if vf < -0.5:
+			a = -11.0
+		else:
+			var p := kw * 1000.0 * 0.85
+			a = min(p / (mass * max(vf, 6.0)), 7.6) * thr
+	elif brk > 0.0:
+		if vf > 0.5:
+			a = -11.0 * brk
+		else:
+			a = -min(kw * 1000.0 * 0.5 / (mass * max(abs(vf), 6.0)), 4.5) * brk   # reverse
+	var drag: float = 0.5 * 1.225 * cdA * vf * abs(vf) / mass + 0.015 * 9.81 * sign(vf)
+	if thr == 0.0 and brk == 0.0:
+		drag += 1.6 * sign(vf)   # engine braking / rolling losses when coasting
+	if brk == 0.0 and thr == 0.0 and abs(vf) < 0.4:
+		vf = 0.0
+		drag = 0.0
+	vf += (a - drag) * dt
+	vf = max(vf, -7.5)
+	if hand:
+		vf = move_toward(vf, 0.0, 7.0 * dt)
+	# steering: speed-sensitive, smoothed
+	var max_steer: float = 0.52 / (1.0 + abs(vf) / 16.0)
+	steer = move_toward(steer, steer_in * max_steer, dt * 2.6)
+	var yaw_rate := vf / wheelbase * tan(steer)
+	rotation.y += yaw_rate * dt
+	# lateral slip decays; handbrake lets the rear step out a little
+	var grip := 1.4 if hand else 9.0
+	vl = move_toward(vl, 0.0, grip * max(abs(vl), 1.0) * dt)
+	fwd = forward()
+	right = global_transform.basis.x
+	vel = fwd * vf + right * vl
+	velocity = Vector3(vel.x, 0.0, vel.z)
+	move_and_slide()
+	global_position.y = 0.0
+	vel = Vector3(velocity.x, 0.0, velocity.z)
+	# visuals
+	for s in spins:
+		s.rotation.x -= vf / 0.355 * dt
+	for p in pivots:
+		p.rotation.y = steer

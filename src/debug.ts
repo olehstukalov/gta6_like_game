@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import type { Game } from './game'
+import { Vehicle } from './vehicle'
 import { art } from './art'
 import { computeSpec, defaultConfig, cloneConfig, DEALER_CARS, ZONES } from './data'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
@@ -20,6 +21,7 @@ export interface LukeDebug {
   dealerCars: typeof DEALER_CARS
   zoneDefs: typeof ZONES
   exportWorld(): Promise<{ glb: string; data: unknown }>
+  exportCar(kind: string): Promise<{ glb: string; data: unknown }>
 }
 
 export function installDebug(game: Game): void {
@@ -38,6 +40,29 @@ export function installDebug(game: Game): void {
     cloneConfig,
     dealerCars: DEALER_CARS,
     zoneDefs: ZONES,
+    exportCar: async (kind) => {
+      const v = kind === 'charger' ? game.charger : new Vehicle(kind as never)
+      const rig = v.rig
+      rig.wheels.spins.forEach((o, i) => (o.name = `spin${i}`))
+      rig.wheels.pivots.forEach((o, i) => (o.name = `pivot${i}`))
+      rig.group.name = 'car'
+      const saved = rig.group.parent
+      rig.group.position.set(0, 0, 0)
+      rig.group.rotation.set(0, 0, 0)
+      rig.group.updateMatrixWorld(true)
+      const glb = await new Promise<ArrayBuffer>((res, rej) =>
+        new GLTFExporter().parse(rig.group, (r) => res(r as ArrayBuffer), rej, { binary: true, onlyVisible: true }),
+      )
+      if (saved) saved.add(rig.group)
+      let bin = ''
+      const u8 = new Uint8Array(glb)
+      for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000))
+      const sp = rig.driverSeat.position
+      return {
+        glb: btoa(bin),
+        data: { kind, length: rig.length, width: rig.width, wheelR: rig.wheels.radius, wheelbaseZ: rig.wheelbaseZ, driverSeat: [sp.x, sp.y, sp.z], spins: rig.wheels.spins.length, kw: v.params.kw, mass: v.params.mass, top: v.params.topMs },
+      }
+    },
     exportWorld: async () => {
       const w = game.world
       // Instanced meshes (lamps, trees) become plain merged meshes so every glTF importer can read them.

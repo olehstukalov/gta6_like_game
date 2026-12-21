@@ -21,6 +21,15 @@ var hud_hint: Label
 var toast: Label
 var toast_t := 0.0
 var near_site: Dictionary = {}
+var car: Car
+enum Mode { FOOT, OPENING_IN, DRIVING, OPENING_OUT }
+var mode := Mode.FOOT
+var door_timer := 0.0
+var hud_speed: Label
+var luke_shape: CollisionShape3D
+var selftest := false
+var tick := 0
+var last_mouse_ms := 0
 var shot_path := ""
 var start_override := Vector3.INF
 var yaw_override := 1e9
@@ -35,6 +44,8 @@ func _ready() -> void:
 		elif a.begins_with("--at="):
 			var p := a.substr(5).split(",")
 			start_override = Vector3(float(p[0]), 0.1, float(p[1]))
+		elif a == "--selftest":
+			selftest = true
 		elif a.begins_with("--pitch="):
 			pitch = float(a.substr(8))
 		elif a.begins_with("--dist="):
@@ -46,6 +57,7 @@ func _ready() -> void:
 	_city()
 	_colliders()
 	_luke()
+	_car()
 	_hud(driver)
 	if shot_path == "":
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -152,6 +164,7 @@ func _luke() -> void:
 	cs.shape = cap
 	cs.position.y = 0.875
 	luke.add_child(cs)
+	luke_shape = cs
 	luke_model = Node3D.new()
 	luke.add_child(luke_model)
 	var skin := _mat(Color(0.82, 0.62, 0.48))
@@ -178,6 +191,15 @@ func _luke() -> void:
 	cam_pivot.add_child(cam)
 	_update_camera(0.0)
 
+func _car() -> void:
+	car = Car.new()
+	car.name = "Charger"
+	car.setup("charger")
+	var bay: Dictionary = world_data["garage"]["bay"]
+	car.position = Vector3(bay["x"], 0.02, bay["z"])
+	car.rotation.y = bay["yaw"]
+	add_child(car)
+
 func _part(parent: Node, mesh: Mesh, pos: Vector3, scale: Vector3, mat: Material) -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
@@ -192,6 +214,7 @@ func _hud(driver: String) -> void:
 	add_child(layer)
 	hud_cash = _label(layer, Vector2(20, 16), 28)
 	hud_place = _label(layer, Vector2(20, 54), 18)
+	hud_speed = _label(layer, Vector2(1100, 640), 34)
 	hud_hint = _label(layer, Vector2(0, 640), 22)
 	hud_hint.size = Vector2(1280, 40)
 	hud_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -218,6 +241,7 @@ func say(t: String) -> void:
 
 func _unhandled_input(ev: InputEvent) -> void:
 	if ev is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		last_mouse_ms = Time.get_ticks_msec()
 		yaw -= ev.relative.x * 0.0028
 		pitch = clamp(pitch - ev.relative.y * 0.0028, -1.2, 0.5)
 	elif ev is InputEventKey and ev.pressed and ev.keycode == KEY_ESCAPE:
@@ -225,8 +249,57 @@ func _unhandled_input(ev: InputEvent) -> void:
 	elif ev is InputEventMouseButton and ev.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
+func _selftest_step() -> void:
+	tick += 1
+	if tick > 80 and tick < 700 and tick % 30 == 0:
+		print("T ", tick, " pos=", car.global_position, " vel=", snappedf(car.kmh(), 1), " y=", snappedf(car.global_position.y, 0.01))
+	match tick:
+		5:
+			luke.global_position = car.door_exit_point()
+			print("TEST near door: ", _near_door(), " door_open=", car.door_open)
+		10:
+			Input.action_press("interact")
+		12:
+			Input.action_release("interact")
+		30:
+			print("TEST mode while door opening: ", mode, " luke visible=", luke.visible, " door=", snappedf(car.door_open, 0.01))
+		80:
+			print("TEST mode after door open: ", mode, " luke visible=", luke.visible, " door=", snappedf(car.door_open, 0.01))
+			Input.action_press("move_forward")
+		330:
+			print("TEST driving: kmh=", int(car.kmh()), " pos=", car.global_position)
+			Input.action_press("move_left")
+		420:
+			Input.action_release("move_left")
+			Input.action_release("move_forward")
+			Input.action_press("move_back")
+		480:
+			Input.action_release("move_back")
+		620:
+			print("TEST braked: kmh=", int(car.kmh()), " mode=", mode)
+			Input.action_release("move_back")
+			Input.action_press("interact")
+		622:
+			Input.action_release("interact")
+		700:
+			print("TEST exited: mode=", mode, " luke visible=", luke.visible, " near car=", _near_door())
+			get_tree().quit()
+
 func _physics_process(dt: float) -> void:
-	var dir := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	if selftest:
+		_selftest_step()
+	match mode:
+		Mode.FOOT, Mode.OPENING_IN:
+			_foot(dt)
+		Mode.DRIVING, Mode.OPENING_OUT:
+			luke.global_position = car.global_position
+	_door_logic(dt)
+	_update_camera(dt)
+	_site_logic()
+	_hud_update(dt)
+
+func _foot(dt: float) -> void:
+	var dir := Input.get_vector("move_left", "move_right", "move_forward", "move_back") if mode == Mode.FOOT else Vector2.ZERO
 	var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var wish := (right * dir.x + fwd * -dir.y)
@@ -235,25 +308,62 @@ func _physics_process(dt: float) -> void:
 	luke.velocity.z = wish.z * speed
 	if luke.is_on_floor():
 		luke.velocity.y = 0.0
-		if Input.is_action_just_pressed("jump"):
+		if Input.is_action_just_pressed("jump") and mode == Mode.FOOT:
 			luke.velocity.y = 4.6
 	else:
 		luke.velocity.y -= 12.0 * dt
 	luke.move_and_slide()
+	if luke.position.y < 0.0:
+		luke.position.y = 0.0
+		luke.velocity.y = 0.0
 	if wish.length() > 0.1:
 		luke_model.rotation.y = lerp_angle(luke_model.rotation.y, atan2(-wish.x, -wish.z) + PI, 12.0 * dt)
 		luke_model.position.y = abs(sin(Time.get_ticks_msec() * 0.012 * (speed / WALK))) * 0.04
-	_update_camera(dt)
-	_site_logic()
-	_hud_update(dt)
 
-func _update_camera(_dt: float) -> void:
-	cam_pivot.position = luke.position + Vector3(0, 1.5, 0)
+func _near_door() -> bool:
+	return Vector2(luke.position.x - car.door_point().x, luke.position.z - car.door_point().z).length() < 2.4
+
+func _door_logic(dt: float) -> void:
+	if mode == Mode.FOOT and Input.is_action_just_pressed("interact") and _near_door() and near_site.is_empty():
+		mode = Mode.OPENING_IN
+		car.door_target = 1.0
+		say("Opening the door...")
+	elif mode == Mode.OPENING_IN and car.door_open >= 1.0:
+		# only now can Luke get in
+		mode = Mode.DRIVING
+		luke.visible = false
+		luke_shape.disabled = true
+		car.driven = true
+		car.door_target = 0.0
+		cam_dist = 8.5
+		say("Luke is in the car. E to get out")
+	elif mode == Mode.DRIVING and Input.is_action_just_pressed("interact") and car.kmh() < 8.0:
+		mode = Mode.OPENING_OUT
+		car.driven = false
+		car.door_target = 1.0
+	elif mode == Mode.OPENING_OUT and car.door_open >= 1.0:
+		mode = Mode.FOOT
+		luke.global_position = car.door_exit_point()
+		luke.visible = true
+		luke_shape.disabled = false
+		cam_dist = 5.5
+		car.door_target = 0.0
+	elif mode == Mode.DRIVING and Input.is_action_just_pressed("interact"):
+		say("Slow down before you get out")
+
+func _update_camera(dt: float) -> void:
+	if car != null and (mode == Mode.DRIVING or mode == Mode.OPENING_OUT):
+		if Time.get_ticks_msec() - last_mouse_ms > 1500:
+			yaw = lerp_angle(yaw, car.rotation.y, min(1.0, 2.6 * dt))
+			pitch = lerp(pitch, -0.2, min(1.0, 2.0 * dt))
+		cam_pivot.position = car.position + Vector3(0, 1.4, 0)
+	else:
+		cam_pivot.position = luke.position + Vector3(0, 1.5, 0)
 	cam_pivot.rotation = Vector3(pitch, yaw, 0)
 	var from := cam_pivot.position
 	var to := cam_pivot.global_transform * Vector3(0.0, 0.0, cam_dist)
 	var q := PhysicsRayQueryParameters3D.create(from, to)
-	q.exclude = [luke.get_rid()]
+	q.exclude = [luke.get_rid()] if car == null else [luke.get_rid(), car.get_rid()]
 	var hit := get_world_3d().direct_space_state.intersect_ray(q)
 	var d := cam_dist
 	if not hit.is_empty():
@@ -262,6 +372,9 @@ func _update_camera(_dt: float) -> void:
 
 func _site_logic() -> void:
 	near_site = {}
+	if mode != Mode.FOOT:
+		hud_hint.text = "E - get out" if (mode == Mode.DRIVING and car.kmh() < 8.0) else ""
+		return
 	var best := 1e9
 	for s in world_data["sites"]:
 		var d := Vector2(luke.position.x - s["x"], luke.position.z - s["z"]).length()
@@ -269,7 +382,7 @@ func _site_logic() -> void:
 			best = d
 			near_site = s
 	if near_site.is_empty():
-		hud_hint.text = ""
+		hud_hint.text = "E - open the Charger door" if _near_door() else ""
 	else:
 		hud_hint.text = "E — %s" % near_site["name"]
 		if Input.is_action_just_pressed("interact"):
@@ -277,6 +390,7 @@ func _site_logic() -> void:
 
 func _hud_update(dt: float) -> void:
 	hud_cash.text = "%s EUR" % _fmt(cash)
+	hud_speed.text = ("%d km/h" % int(car.kmh())) if mode == Mode.DRIVING else ""
 	var zone := ""
 	for z in world_data["zones"]:
 		if Vector2(luke.position.x - z["x"], luke.position.z - z["z"]).length() < z["r"]:
