@@ -22,3 +22,25 @@ Keys: WASD move · Shift run · Space jump · mouse look · E interact · Esc re
 
 ## Debug flags
 `godot/run.sh -- --shot=/tmp/a.png --at=50,-100 --yaw=3.14 --pitch=-0.25 --dist=5.5` saves a screenshot and quits.
+
+### First-person controls
+
+The game starts at eye level. V toggles the chase camera. Hold the right mouse button to look through the rifle sight, use the left button to fire, and R to reload. E opens the door and seats Luke once it opens. The cockpit follows steering and recenters after mouse look. Press E below 8 km/h to get out.
+
+The outdoor panorama is [Kloofendal 48d Partly Cloudy (Pure Sky)](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky) from Poly Haven, CC0. Footsteps are from the project's browser audio library. Engine and weapon effects are synthesized.
+
+### Environment materials
+
+The scene uses [Poly Haven](https://polyhaven.com/license) CC0 materials. The source asset IDs are asphalt_02, concrete_pavement, concrete_floor_02, concrete_slab_wall, forest_floor, fine_grained_wood, brown_leather and metal_plate. The tree geometry is procedural, using pine_tree_01 bark and a branch from the fir_tree_01 atlas. The static city export's mesh names in detail/streets.gd identify material batches. Review those names if re-exporting the city.
+
+### Handling checks
+
+Run `./run.sh --headless --fixed-fps 60 --script res://handling_test.gd` from godot/. The test compares acceleration, stopping distance, reversing and slip with 60 and 120 motion updates per second, then checks a physical collision between a Charger and a hatchback. Hold S through a complete stop to reverse. Space applies the handbrake. Off-road grip is reduced in the northern forest.
+
+### Jobs and navigation
+
+Press J while standing or stopped to pick an optional job. The minimap is north-up. Gold indicates the direction of your objective, mint marks the Charger and red marks nearby police. Guidance is straight-line, not road routing.
+
+- Low Pines and Ridge Line are suggested hunting grounds. The butcher pays one bonus per accepted order for the requested animal. Walk slowly with Ctrl to avoid alarming deer. Carry a carcass on foot or load it with E. Park within 24 m of Luke at the butcher to sell cargo from the trunk.
+- The Harbour Circuit starts on the road outside the garage. Cross the start in the Charger and pass eight gates in order. Hard collisions cost three seconds. Exiting ends the run. Orders, trunk cargo and the best completed time are saved. Active time trials restart from the board.
+- Run `./run.sh --headless --script res://jobs_test.gd` to check order payout, proximity, gates, penalties and cancellation.

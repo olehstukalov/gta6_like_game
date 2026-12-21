@@ -7,12 +7,21 @@ const RUN := 8.0
 
 var world_data: Dictionary
 var cash := START_CASH
+var jobs := preload("res://jobs.gd").new()
 var luke: CharacterBody3D
 var luke_model: Node3D
 var cam_pivot: Node3D
 var cam: Camera3D
 var yaw := 0.0
-var pitch := -0.25
+var pitch := -0.045
+var first_person := true
+var preview_aim := false
+var view := preload("res://perspective.gd").new()
+var sight := preload("res://sight.gd").new()
+var previous_heading := 0.0
+var landing := 0.0
+var jump_buffer := 0.0
+var ground_grace := 0.0
 var cam_dist := 5.5
 var cam_dist_override := 0.0
 var hud_layer: CanvasLayer
@@ -107,6 +116,8 @@ func _ready() -> void:
 		elif a.begins_with("--at="):
 			var p := a.substr(5).split(",")
 			start_override = Vector3(float(p[0]), 0.1, float(p[1]))
+		elif a == "--scope-preview":
+			preview_aim = true
 		elif a == "--atdeer":
 			at_deer = true
 		elif a.begins_with("--menu="):
@@ -133,6 +144,9 @@ func _ready() -> void:
 	gdata = JSON.parse_string(FileAccess.get_file_as_string("res://world/data.json"))
 	_environment()
 	_city()
+	var shop := preload("res://workshop.gd").new()
+	shop.position = Vector3(-200,0,300)
+	add_child(shop)
 	_colliders()
 	_luke()
 	_car()
@@ -150,6 +164,8 @@ func _ready() -> void:
 	hud_layer.add_child(menu)
 	_load_game()
 	_apply_car()
+	if debug_menu == "jobs": _menu("Costa Lucena   /   Jobs",jobs.board)
+	if debug_menu == "order": jobs.select("doe")
 	if debug_menu == "garage":
 		paint_id = "red"
 		_apply_car()
@@ -164,11 +180,9 @@ func _environment() -> void:
 	var e := Environment.new()
 	e.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
-	var sm := ProceduralSkyMaterial.new()
-	sm.sky_top_color = Color(0.25, 0.46, 0.78)
-	sm.sky_horizon_color = Color(0.7, 0.8, 0.9)
-	sm.ground_horizon_color = Color(0.45, 0.52, 0.4)
-	sm.ground_bottom_color = Color(0.3, 0.38, 0.28)
+	var sm := PanoramaSkyMaterial.new()
+	sm.panorama = load("res://world/kloofendal.hdr")
+	sm.energy_multiplier = .62
 	sky.sky_material = sm
 	e.sky = sky
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
@@ -176,15 +190,24 @@ func _environment() -> void:
 	e.ambient_light_energy = 0.8
 	e.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	e.ssao_enabled = true
+	e.ssao_radius = 1.5
+	e.ssao_intensity = 2.3
+	e.adjustment_enabled = true
+	e.adjustment_contrast = 1.055
+	e.adjustment_saturation = .97
+	e.glow_intensity = .45
 	e.glow_enabled = true
 	e.fog_enabled = true
+	e.fog_sky_affect = .08
 	e.fog_light_color = Color(0.72, 0.8, 0.88)
-	e.fog_density = 0.0009
+	e.fog_density = 0.00065
 	env.environment = e
 	add_child(env)
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-48, -35, 0)
-	sun.light_energy = 1.3
+	sun.rotation_degrees = Vector3(-27, -48, 0)
+	sun.light_color = Color("ffdfa9")
+	sun.light_angular_distance = 1.2
+	sun.light_energy = 2.15
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 220.0
 	add_child(sun)
@@ -215,6 +238,9 @@ func _city() -> void:
 		if f:
 			f.visible = false
 	add_child(city)
+	var streets := preload("res://detail/streets.gd").new()
+	add_child(streets)
+	streets.build(city,world_data)
 
 func _colliders() -> void:
 	var body := StaticBody3D.new()
@@ -278,11 +304,15 @@ func _luke() -> void:
 	if start_override != Vector3.INF:
 		luke.position = start_override
 	add_child(luke)
-	yaw = PI if yaw_override > 1e8 else yaw_override
+	yaw = -2.27 if yaw_override > 1e8 else yaw_override
 	cam_pivot = Node3D.new()
 	add_child(cam_pivot)
 	cam = Camera3D.new()
-	cam.fov = 70
+	cam.fov = 66
+	cam.near = .018
+	cam.add_child(view)
+	add_child(view.cockpit)
+	view.build_cockpit()
 	cam.far = 2500
 	cam.current = true
 	cam_pivot.add_child(cam)
@@ -293,7 +323,7 @@ func _car() -> void:
 	charger.name = "Charger"
 	charger.setup("charger")
 	var bay: Dictionary = world_data["garage"]["bay"]
-	charger.position = Vector3(bay["x"], 0.02, bay["z"])
+	charger.position = Vector3(bay["x"], 0.29, bay["z"])
 	charger.rotation.y = bay["yaw"]
 	add_child(charger)
 	car = charger
@@ -319,19 +349,32 @@ func _part(parent: Node, mesh: Mesh, pos: Vector3, scale: Vector3, mat: Material
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	parent.add_child(mi)
 
-func _hud(driver: String) -> void:
+func _hud(_driver: String) -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
 	hud_layer = layer
-	hud_cash = _label(layer, Vector2(20, 16), 28)
-	hud_place = _label(layer, Vector2(20, 54), 18)
+	layer.add_child(jobs)
+	jobs.setup(self)
+	layer.add_child(sight)
+	sight.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	sight.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sight.hide()
+	hud_cash = _label(layer, Vector2(30, 30), 22)
+	hud_place = _label(layer, Vector2(30, 59), 15)
 	hud_speed = _label(layer, Vector2(1100, 640), 34)
-	hud_health = _label(layer, Vector2(20, 90), 20)
+	hud_health = _label(layer, Vector2(30, 650), 17)
 	hud_heat = _label(layer, Vector2(1050, 16), 30)
 	hud_heat.add_theme_color_override("font_color", Color(1.0, 0.85, 0.2))
-	hud_ammo = _label(layer, Vector2(1000, 600), 26)
+	hud_ammo = _label(layer, Vector2(945, 625), 19)
 	cross = _label(layer, Vector2(632, 346), 28)
-	cross.text = "+"
+	cross.text = "·"
+	cross.position = Vector2(620,338)
+	cross.size = Vector2(40,40)
+	cross.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cross.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	hud_ammo.size.x = 300
+	hud_ammo.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hud_place.modulate = Color("ffe4ac")
 	cross.visible = false
 	hud_hint = _label(layer, Vector2(0, 640), 22)
 	hud_hint.size = Vector2(1280, 40)
@@ -339,17 +382,13 @@ func _hud(driver: String) -> void:
 	toast = _label(layer, Vector2(0, 90), 24)
 	toast.size = Vector2(1280, 40)
 	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var info := _label(layer, Vector2(20, 690), 14)
-	info.text = "GPU: %s   WASD move · Shift run · Space jump · mouse look · E interact · Esc release mouse" % ("Metal" if driver == "metal" else driver.capitalize())
-	info.modulate = Color(1, 1, 1, 0.7)
-
 func _label(parent: Node, pos: Vector2, size: int) -> Label:
 	var l := Label.new()
 	l.position = pos
 	l.add_theme_font_size_override("font_size", size)
 	l.add_theme_color_override("font_color", Color.WHITE)
 	l.add_theme_color_override("font_outline_color", Color.BLACK)
-	l.add_theme_constant_override("outline_size", 6)
+	l.add_theme_constant_override("outline_size", 3)
 	parent.add_child(l)
 	return l
 
@@ -358,10 +397,23 @@ func say(t: String) -> void:
 	toast_t = 3.0
 
 func _unhandled_input(ev: InputEvent) -> void:
+	if menu_open: return
+	if ev is InputEventKey and ev.pressed and not ev.echo and ev.keycode==KEY_J:
+		if dead_t>0 or mode not in [Mode.FOOT,Mode.DRIVING]: return
+		if mode==Mode.DRIVING and car.kmh()>3:
+			say("Stop to open the job board")
+			return
+		_menu("Costa Lucena   /   Jobs",jobs.board)
+		return
+	if ev is InputEventKey and ev.pressed and not ev.echo and ev.keycode == KEY_V:
+		first_person = not first_person
+		return
 	if ev is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		last_mouse_ms = Time.get_ticks_msec()
-		yaw -= ev.relative.x * 0.0028
-		pitch = clamp(pitch - ev.relative.y * 0.0028, -1.2, 0.5)
+		var sens := .0013 if aiming else .0026
+		view.sway = (ev.relative*.001).limit_length(.035)
+		yaw -= ev.relative.x * sens
+		pitch = clamp(pitch - ev.relative.y * sens, -1.38, 1.22)
 	elif ev is InputEventKey and ev.pressed and ev.keycode == KEY_ESCAPE:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	elif ev is InputEventMouseButton and ev.pressed:
@@ -471,13 +523,20 @@ func _hunttest_step() -> void:
 	match tick:
 		5:
 			var t := target.global_position
-			luke.global_position = Vector3(t.x + 18.0, 0.0, t.z)
+			# Test through the actual eye camera from an unobstructed position.
+			target.freeze = true
+			for i in 32:
+				var pos := t + Vector3.RIGHT.rotated(Vector3.UP, TAU*i/32.0)*18.0
+				var ray := PhysicsRayQueryParameters3D.create(pos+Vector3.UP*1.66,target.hit_center())
+				if get_world_3d().direct_space_state.intersect_ray(ray).is_empty():
+					luke.global_position = pos
+					break
 			luke.velocity = Vector3.ZERO
 			print("TEST start cash=", cash, " deer=", deer.size(), " trophy at ", t)
 		8:
-			var o := luke.global_position + Vector3(0, 1.5, 0)
-			var dd := (target.hit_center() - o).normalized()
-			fire_ray(o, dd, 80.0)
+			cam.look_at(target.hit_center())
+			fire_rifle()
+			cam.rotation = Vector3.ZERO
 			print("TEST shot: ", hunt_hit_log, " dead=", target.dead)
 		40:
 			luke.global_position = target.global_position + Vector3(2.0, 0, 0)
@@ -493,6 +552,7 @@ func _hunttest_step() -> void:
 			Input.action_release("interact")
 			print("TEST trunk=", trunk.size(), " carried empty=", carried.is_empty())
 			var b := _site_by_id("butcher")
+			charger.position = Vector3(53,0,-195)
 			luke.global_position = Vector3(b["x"], 0.0, b["z"])
 		175:
 			Input.action_press("interact")
@@ -572,6 +632,7 @@ func _physics_process(dt: float) -> void:
 	_health_tick(dt)
 	_update_camera(dt)
 	_site_logic()
+	jobs.tick(dt)
 	_hud_update(dt)
 
 func _foot(dt: float) -> void:
@@ -580,15 +641,34 @@ func _foot(dt: float) -> void:
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var wish := (right * dir.x + fwd * -dir.y)
 	var speed := (RUN + (1.5 if boost_t > 0.0 else 0.0)) if Input.is_action_pressed("sprint") else WALK
-	luke.velocity.x = wish.x * speed
-	luke.velocity.z = wish.z * speed
-	if luke.is_on_floor():
-		luke.velocity.y = 0.0
-		if Input.is_action_just_pressed("jump") and mode == Mode.FOOT:
-			luke.velocity.y = 4.6
+	var grounded := luke.is_on_floor()
+	var planar := Vector2(luke.velocity.x,luke.velocity.z)
+	var accel := 26.0 if wish.length_squared()>.01 else 33.0
+	if aiming: speed = minf(speed,2.4)
+	if not carried.is_empty(): speed = minf(speed,2.8)
+	if Input.is_physical_key_pressed(KEY_CTRL): speed = minf(speed,1.55)
+	if grounded:
+		ground_grace = .09
+		planar = planar.move_toward(Vector2(wish.x,wish.z)*speed,accel*dt)
+	elif wish.length_squared()>.01:
+		planar = planar.move_toward(Vector2(wish.x,wish.z)*speed,4.5*dt)
+	luke.velocity.x = planar.x
+	luke.velocity.z = planar.y
+	if Input.is_action_just_pressed("jump") and mode == Mode.FOOT: jump_buffer = .11
+	if jump_buffer > 0 and ground_grace > 0 and mode == Mode.FOOT:
+		luke.velocity.y = 4.65
+		ground_grace = 0
+		jump_buffer = 0
 	else:
-		luke.velocity.y -= 12.0 * dt
+		luke.velocity.y -= 12.0*dt
+	ground_grace = maxf(0,ground_grace-dt)
+	jump_buffer = maxf(0,jump_buffer-dt)
+	var fall_speed := -luke.velocity.y
 	luke.move_and_slide()
+	landing = move_toward(landing,0,dt*.47)
+	if not grounded and luke.is_on_floor() and fall_speed>2.5:
+		landing = minf(.1,fall_speed*.014)
+		view.sound("step_asphalt_run_1",-10)
 	if luke.position.y < 0.0:
 		luke.position.y = 0.0
 		luke.velocity.y = 0.0
@@ -635,22 +715,23 @@ func _butcher_near() -> bool:
 	return not near_site.is_empty() and near_site["id"] in ["butcher", "shop_verde"]
 
 func _sell_all() -> void:
-	var total := 0
-	var count := 0
-	for c in trunk:
-		total += int(c["payout"])
-		count += 1
+	var cargo := []
+	var nearby := jobs.pos(charger).distance_to(jobs.pos(luke))<=24
+	if nearby:
+		cargo.append_array(trunk)
+		trunk.clear()
 	if not carried.is_empty():
-		total += int(carried["payout"])
-		count += 1
+		cargo.append(carried)
 		carried = {}
-	trunk.clear()
-	if count == 0:
-		say("Butcher: bring me carcasses (hunt deer in the forest zones)")
+	if cargo.is_empty():
+		say("Park the Charger within 24 m to sell its cargo" if trunk else "No cargo. Press J for hunting orders.")
 		return
+	var extra := jobs.sale_bonus(cargo)
+	var total := extra
+	for item in cargo: total += int(item.payout)
 	cash += total
 	_save_game()
-	say("Butcher paid %s EUR for %d carcass%s" % [_fmt(total), count, "" if count == 1 else "es"])
+	say("Butcher paid %s EUR%s" % [_fmt(total),"   ·   Includes %d EUR order bonus" % extra if extra else ""])
 
 func _load_trunk() -> void:
 	if trunk.size() >= TRUNK_SLOTS:
@@ -658,6 +739,7 @@ func _load_trunk() -> void:
 		return
 	trunk.append(carried)
 	carried = {}
+	_save_game()
 	say("Loaded into the trunk (%d/%d)" % [trunk.size(), TRUNK_SLOTS])
 
 func _door_logic(dt: float) -> void:
@@ -682,7 +764,11 @@ func _door_logic(dt: float) -> void:
 			_load_trunk()
 			return
 	if mode == Mode.FOOT and pressed and _near_door() and near_site.is_empty():
+		if not carried.is_empty():
+			say("Load your cargo into the Charger first")
+			return
 		mode = Mode.OPENING_IN
+		view.sound("latch")
 		car.door_target = 1.0
 		if car.ai:
 			say("Opening the door...")
@@ -696,11 +782,16 @@ func _door_logic(dt: float) -> void:
 		if car.ai:
 			_pull_out_driver(car)
 		car.driven = true
+		previous_heading = car.rotation.y
+		yaw = previous_heading
+		pitch = -.085
+		view.sound("latch")
 		car.door_target = 0.0
 		cam_dist = 8.5
-		say("Luke is in the car. E to get out")
+		toast.text = ""
 	elif mode == Mode.DRIVING and Input.is_action_just_pressed("interact") and car.kmh() < 8.0:
 		mode = Mode.OPENING_OUT
+		view.sound("latch")
 		car.driven = false
 		car.door_target = 1.0
 	elif mode == Mode.OPENING_OUT and car.door_open >= 1.0:
@@ -715,7 +806,12 @@ func _door_logic(dt: float) -> void:
 
 func _hunt(dt: float) -> void:
 	for d in deer:
-		d.tick(dt, luke.position)
+		if d.harvested:
+			d.return_t -= dt
+			if d.return_t <= 0 and d.global_position.distance_to(luke.position)>110:
+				d.repopulate()
+			continue
+		d.tick(dt, luke.position,luke_speed(),mode==Mode.DRIVING)
 	fire_cd = max(0.0, fire_cd - dt)
 	rocket_cd = max(0.0, rocket_cd - dt)
 	if Input.is_physical_key_pressed(KEY_1):
@@ -723,13 +819,15 @@ func _hunt(dt: float) -> void:
 	if Input.is_physical_key_pressed(KEY_2) and "rocket" in weapons_owned:
 		weapon = 2
 	_projectiles_tick(dt)
-	var foot := mode == Mode.FOOT and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
-	aiming = foot and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
-	cam.fov = lerp(cam.fov, 38.0 if aiming else 70.0, min(1.0, 10.0 * dt))
-	cross.visible = foot
+	var foot := mode == Mode.FOOT and carried.is_empty() and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	aiming = (foot and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)) or (preview_aim and shot_path != "")
+	cam.fov = lerp(cam.fov, 34.0 if aiming else 66.0, min(1.0, 10.0 * dt))
+	sight.visible = first_person and aiming and weapon == 1
+	cross.visible = foot and not sight.visible
 	var r_now := Input.is_physical_key_pressed(KEY_R)
 	if foot and r_now and not prev_r and reload_t <= 0.0 and ammo_mag < MAG and ammo_reserve > 0:
 		reload_t = 1.6
+		view.sound("bolt")
 	prev_r = r_now
 	if reload_t > 0.0:
 		reload_t -= dt
@@ -758,6 +856,7 @@ func _hunt(dt: float) -> void:
 			tracers.erase(t)
 
 func fire_rifle() -> void:
+	view.fire()
 	ammo_mag -= 1
 	fire_cd = 1.1
 	var origin := cam.global_position
@@ -827,6 +926,30 @@ func _tracer(a: Vector3, b: Vector3) -> void:
 	tracers.append({"node": mi, "life": 0.08})
 
 func _update_camera(dt: float) -> void:
+	var driving := car != null and (mode == Mode.DRIVING or mode == Mode.OPENING_OUT)
+	view.tick(self,dt,driving)
+	view.cockpit_tick(self,driving)
+	luke_model.visible = not first_person
+	if first_person:
+		cam.position = Vector3.ZERO
+		if driving:
+			yaw += angle_difference(previous_heading,car.rotation.y)
+			previous_heading = car.rotation.y
+			if Time.get_ticks_msec() - last_mouse_ms > 1250:
+				yaw = lerp_angle(yaw,car.rotation.y,1-exp(-4*dt))
+				pitch = lerpf(pitch,-.085,1-exp(-4*dt))
+			var seat: Array = car.data["driverSeat"]
+			cam_pivot.position = car.to_global(Vector3(seat[0],seat[1]+.395,seat[2]-.06))
+		else:
+			var stride := .017*cos(view.phase*2)*view.bob
+			cam_pivot.position = luke.position + Vector3(0,1.66+stride-landing,0)
+		shake = maxf(0,shake-dt*1.5)
+		if driving: shake = maxf(shake,minf(.68,car.impact*.028))
+		cam_pivot.rotation = Vector3(pitch+shake*.014*sin(frames*3.1),yaw,.003*sin(view.phase)*view.bob)
+		if driving:
+			cam_pivot.rotation.x += car.pitch_load*.56
+			cam_pivot.rotation.z = car.roll_load*.55
+		return
 	if car != null and (mode == Mode.DRIVING or mode == Mode.OPENING_OUT):
 		if Time.get_ticks_msec() - last_mouse_ms > 1500:
 			yaw = lerp_angle(yaw, car.rotation.y, min(1.0, 2.6 * dt))
@@ -864,7 +987,7 @@ func _site_logic() -> void:
 	elif not carried.is_empty() and _near_car():
 		hud_hint.text = "E - load %s into the trunk" % carried["label"]
 	elif near_site.is_empty():
-		hud_hint.text = "E - open the Charger door" if _near_door() else ""
+		hud_hint.text = ("E - open the Charger door" if car==charger else "E - take the car") if _near_door() else ""
 	else:
 		hud_hint.text = "E — %s" % near_site["name"]
 		if _butcher_near():
@@ -885,7 +1008,7 @@ func _hud_update(dt: float) -> void:
 		load_txt = "\nCarrying: %s" % carried["label"]
 	if not trunk.is_empty():
 		load_txt += "\nTrunk: %d/%d  (%s EUR)" % [trunk.size(), TRUNK_SLOTS, _fmt(_trunk_value())]
-	hud_ammo.text = ammo_txt + load_txt
+	hud_ammo.text = ("" if mode == Mode.DRIVING else ammo_txt) + load_txt
 	var zone := ""
 	for z in world_data["zones"]:
 		if Vector2(luke.position.x - z["x"], luke.position.z - z["z"]).length() < z["r"]:
@@ -965,6 +1088,11 @@ func _menu_closed() -> void:
 	_save_game()
 
 func _menu_frame(dt: float) -> void:
+	jobs.hide()
+	view.hide()
+	view.cockpit.hide()
+	sight.hide()
+	cross.hide()
 	if menu_orbit:
 		orbit_a += dt * 0.5
 		cam_pivot.position = charger.position + Vector3(0, 0.9, 0)
@@ -1106,7 +1234,8 @@ func _garage_rows() -> Dictionary:
 	return {"rows": rows, "footer": "Cash: %s   |   %d kW   %d kg   grip %.2f   100-0 %d m   top %d km/h   0-100 ~%.1f s" % [_price(cash), int(sp["kw"]), int(sp["mass"]), sp["grip"], int(sp["brake"]), int(sp["top"]), zero_100]}
 
 func _save_game() -> void:
-	var d := {"cash": cash, "trunk": trunk, "ammo_mag": ammo_mag, "ammo_reserve": ammo_reserve, "ammo_marksman": ammo_marksman,
+	if shot_path != "" or selftest or hunttest or boomtest or shoptest or policetest or traffictest: return
+	var d := {"best":jobs.best,"orders":jobs.completed,"order":jobs.job if jobs.job in jobs.roles else "", "cash": cash, "trunk": trunk, "ammo_mag": ammo_mag, "ammo_reserve": ammo_reserve, "ammo_marksman": ammo_marksman,
 		"rockets": rockets, "perf": perf, "paint": paint_id, "bandages": bandages, "items": items, "weapons": weapons_owned}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f:
@@ -1118,6 +1247,9 @@ func _load_game() -> void:
 	var d = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
 	if typeof(d) != TYPE_DICTIONARY:
 		return
+	jobs.best = float(d.get("best",0))
+	jobs.completed = int(d.get("orders",0))
+	if d.get("order","") in jobs.roles: jobs.job = d.order
 	cash = int(d.get("cash", cash))
 	trunk = d.get("trunk", [])
 	ammo_mag = int(d.get("ammo_mag", ammo_mag))
@@ -1329,6 +1461,7 @@ func _respawn(arrested: bool) -> void:
 # ------------------------------------------------------------------ rockets, fire, explosions
 
 func fire_rocket() -> void:
+	view.fire()
 	rockets -= 1
 	rocket_cd = 1.4
 	var origin := cam.global_position + (-cam.global_transform.basis.z) * 1.5 + Vector3(0.3, -0.25, 0)
@@ -1385,6 +1518,7 @@ func _on_car_exploded(c: Car) -> void:
 		luke_shape.disabled = false
 
 func _explode(pos: Vector3, radius: float) -> void:
+	view.sound("blast", -3.0 - minf(32.0,pos.distance_to(luke.position)*.35))
 	if boomtest:
 		print("BOOM at ", pos, " cars near: ", _all_cars().filter(func(c): return c.global_position.distance_to(pos) < 12.0).map(func(c): return c.name))
 	# visual

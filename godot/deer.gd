@@ -139,13 +139,29 @@ func spook(from: Vector3, secs := 10.0) -> void:
 	heading = atan2(-away.x, -away.z) + PI
 	heading = atan2(away.x, away.z)
 
-func tick(dt: float, luke_pos: Vector3) -> void:
+var return_t := 120.0
+
+func repopulate() -> void:
+	position.y = 0.0
+	dead = false
+	harvested = false
+	visible = true
+	rotation.z = 0
+	hp = ROLES[role].hp
+	return_t = 120
+	flee_t = 0
+	speed = 0
+	wander_t = 0
+
+func tick(dt: float, luke_pos: Vector3, approach:float, driving:bool) -> void:
 	if dead or freeze:
 		return
 	var to_luke := luke_pos - global_position
 	to_luke.y = 0.0
 	var dist := to_luke.length()
-	if dist < 22.0 and flee_t <= 0.0 and randf() < 0.02:
+	var earshot := 9.0 if approach < 2 else (36.0 if approach > 5 else 22.0)
+	if driving: earshot = 55.0
+	if dist < earshot and flee_t <= 0.0 and (dist<6 or randf() < 1.0-exp(-1.6*dt)):
 		spook(luke_pos, 6.0)
 	if flee_t > 0.0:
 		flee_t -= dt

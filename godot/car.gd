@@ -33,6 +33,11 @@ var door_mat: StandardMaterial3D
 var door_open := 0.0          # 0 closed .. 1 fully open
 var door_target := 0.0
 var vel := Vector3.ZERO       # world-space velocity (xz)
+var yaw_speed := 0.0
+var reverse_hold := 0.0
+var pitch_load := 0.0
+var roll_load := 0.0
+var impact := 0.0
 var steer := 0.0
 var driven := false
 var kw := 520.0
@@ -47,6 +52,7 @@ var paint_mats: Array[StandardMaterial3D] = []
 func setup(k: String) -> void:
 	kind = k
 	data = JSON.parse_string(FileAccess.get_file_as_string("res://cars/%s.json" % k))
+	wheelbase = absf(data.wheelbaseZ[1] - data.wheelbaseZ[0])
 	kw = data.get("kw", 520.0)
 	mass = data.get("mass", 1760.0)
 	top_ms = data.get("top", 79.4)
@@ -91,7 +97,7 @@ func set_spec(new_kw: float, new_mass: float, new_top_ms: float, new_grip: float
 	mass = new_mass
 	top_ms = new_top_ms
 	grip_mul = new_grip / 0.62
-	brake_decel = 11.0 * 42.0 / brake100
+	brake_decel = pow(100.0/3.6,2)/(2.0*brake100)
 	var froll := 0.015 * mass * 9.81
 	cdA = max(0.3, (0.85 * kw * 1000.0 / top_ms - froll) / (0.6125 * top_ms * top_ms))
 
@@ -224,53 +230,99 @@ func _physics_process(dt: float) -> void:
 		steer_in = inp.z
 	else:
 		brk = 1.0 if vel.length() > 0.2 else 0.0
-	var fwd := forward()
-	var right := global_transform.basis.x
-	var vf := vel.dot(fwd)
-	var vl := vel.dot(right)
-	# throttle / brake
-	var a := 0.0
-	if thr > 0.0:
-		if vf < -0.5:
-			a = -brake_decel
-		else:
-			var p := kw * 1000.0 * 0.85
-			a = min(p / (mass * max(vf, 6.0)), 7.6) * thr
-	elif brk > 0.0:
-		if vf > 0.5:
-			a = -brake_decel * brk
-		else:
-			a = -min(kw * 1000.0 * 0.5 / (mass * max(abs(vf), 6.0)), 4.5) * brk   # reverse
-	var drag: float = 0.5 * 1.225 * cdA * vf * abs(vf) / mass + 0.015 * 9.81 * sign(vf)
-	if thr == 0.0 and brk == 0.0:
-		drag += 1.6 * sign(vf)   # engine braking / rolling losses when coasting
-	if brk == 0.0 and thr == 0.0 and abs(vf) < 0.4:
-		vf = 0.0
-		drag = 0.0
-	vf += (a - drag) * dt
-	vf = max(vf, -7.5)
-	if hand:
-		vf = move_toward(vf, 0.0, 7.0 * dt)
-	# steering: speed-sensitive, smoothed
-	var max_steer: float = 0.52 / (1.0 + abs(vf) / 16.0)
-	steer = move_toward(steer, steer_in * max_steer, dt * 2.6)
-	var yaw_rate := vf / wheelbase * tan(steer)
-	rotation.y += yaw_rate * dt
-	# lateral slip decays; handbrake lets the rear step out a little
-	var grip := (1.4 if hand else 9.0) * grip_mul
-	vl = move_toward(vl, 0.0, grip * max(abs(vl), 1.0) * dt)
-	fwd = forward()
-	right = global_transform.basis.x
-	vel = fwd * vf + right * vl
-	velocity = Vector3(vel.x, 0.0, vel.z)
+	advance_motion(dt,thr,brk,steer_in,hand)
+	var incoming := vel
+	velocity = vel
 	move_and_slide()
-	global_position.y = 0.0
-	vel = Vector3(velocity.x, 0.0, velocity.z)
-	# visuals
+	vel = Vector3(velocity.x,0,velocity.z)
+	resolve_contacts(incoming)
+	# Follow the garage slab and the raised display turntable.
+	var delta_bay := Vector2(position.x + 200.0, position.z - 301.2)
+	var slab := smoothstep(288.0,292.0,position.z) * (1.0-smoothstep(308.0,310.0,position.z)) * (1.0-smoothstep(11.0,13.0,absf(delta_bay.x)))
+	global_position.y = .19*slab + .1*(1.0-smoothstep(2.0,4.0,delta_bay.length()))
 	for s in spins:
-		s.rotation.x -= vf / 0.355 * dt
+		s.rotation.x -= vel.dot(forward()) / float(data.wheelR) * dt
 	for p in pivots:
 		p.rotation.y = steer
+	model.rotation = Vector3(pitch_load,0,roll_load)
+
+func advance_motion(dt: float, thr: float, brk: float, steer_in: float, hand: bool) -> void:
+	var fwd := forward()
+	var vf := vel.dot(fwd)
+	var speed := absf(vf)
+	var offroad := global_position.z < -170 and absf(global_position.x-50) > 7.0
+	var traction := (.65 if offroad else 1.0) * grip_mul
+	var resistance := .6125*cdA*vf*vf/mass + (.85 if offroad else .14715)
+	var old_speed := vf
+	impact = move_toward(impact,0,dt*30)
+	# Brakes stop at zero. Only a deliberate continued player input selects reverse.
+	if brk > 0 and vf <= .05 and (driven or thr < 0):
+		reverse_hold += dt
+	else:
+		reverse_hold = 0
+	if hand:
+		vf = move_toward(vf,0,(6.6*minf(traction,1.0)+resistance)*dt)
+	elif brk > 0 and reverse_hold < .24:
+		vf = move_toward(vf,0,brake_decel*brk*minf(traction,1.0)*dt)
+	elif brk > 0:
+		vf = move_toward(vf,-7.5,4.5*brk*minf(traction,1.0)*dt)
+	elif thr > 0 and vf < 0:
+		vf = move_toward(vf,0,brake_decel*thr*dt)
+	elif thr > 0:
+		var power_limit := kw*850/(mass*maxf(speed,6))
+		var drive := minf(power_limit,7.85*minf(traction,1.12))*thr
+		vf = maxf(0,vf+(drive-resistance)*dt)
+		if vf > top_ms: vf = move_toward(vf,top_ms,dt*4)
+	else:
+		vf = move_toward(vf,0,(1.05+resistance)*dt)
+
+	# Bicycle steering with a combined longitudinal and lateral tire budget.
+	var acceleration := (vf-old_speed)/dt
+	var longitudinal := clampf(absf(acceleration)/maxf(10.0,brake_decel),0,1)
+	var lateral_limit := 10.4*traction*sqrt(1.0-.65*longitudinal*longitudinal)
+	var steer_limit := minf(.55,atan(1.22*lateral_limit*wheelbase/maxf(1,speed*speed)))
+	var response := 9.0 if steer_in != 0 else 14.0
+	steer = lerpf(steer,steer_in*steer_limit,1-exp(-response*dt))
+	var desired := vf*tan(steer)/wheelbase
+	var limit := lateral_limit/maxf(1,speed)
+	var rotation_gain := 1.25 if hand else 1.0
+	var target_rate := clampf(desired,-limit,limit)*rotation_gain
+	yaw_speed = lerpf(yaw_speed,target_rate,1-exp(-dt*(6.0 if hand else 12.0)))
+	if absf(vf)<.2: yaw_speed = 0
+	# Preserve world momentum while the chassis turns, then recover tire grip.
+	var momentum := vel+fwd*(vf-old_speed)
+	rotation.y += yaw_speed*dt
+	var side := global_transform.basis.x
+	var slip := momentum.dot(side)
+	var recovery := (3.85 if hand else 13.5)*traction
+	slip *= exp(-dt*recovery)
+	if not hand and absf(vf)<.2: slip = move_toward(slip,0,dt*6)
+	vel = forward()*momentum.dot(forward()) + side*slip
+	var load_response := 1-exp(-dt*7)
+	pitch_load = lerpf(pitch_load,clampf(acceleration*.003,-.032,.025),load_response)
+	roll_load = lerpf(roll_load,clampf(-yaw_speed*vf*.0035,-.046,.046),load_response)
+
+func resolve_contacts(incoming: Vector3) -> void:
+	for i in get_slide_collision_count():
+		var hit := get_slide_collision(i)
+		var normal := hit.get_normal()
+		normal.y = 0
+		if normal.length_squared()<.5: continue
+		normal = normal.normalized()
+		var other := hit.get_collider() as Car
+		var moving := other != null and not other.wrecked
+		var approach := -(incoming-(other.vel if moving else Vector3.ZERO)).dot(normal)
+		if approach < .5: continue
+		var share := other.mass/(mass+other.mass) if moving else 1.0
+		var impulse := approach*share*1.1
+		vel = incoming + normal*impulse
+		impact = maxf(impact,impulse)
+		if moving:
+			other.vel -= normal*(approach*1.1-impulse)
+			other.impact = maxf(other.impact,approach*1.1-impulse)
+		var arm := hit.get_position()-global_position
+		yaw_speed += clampf(arm.cross(normal).y*impulse*.035,-.6,.6)
+		incoming = vel
 
 
 func _ai_input(dt: float) -> Vector3:
@@ -316,7 +368,7 @@ func _ai_input(dt: float) -> Vector3:
 					road_dir = 1.0 if randf() < 0.5 else -1.0
 					return Vector3(0.0, 0.4, 0.0)
 				break
-	var a2 := along + road_dir * 16.0
+	var a2 := along + road_dir * 11.0
 	if a2 > float(road["to"]) or a2 < float(road["from"]):
 		road_dir = -road_dir
 		a2 = along + road_dir * 16.0
@@ -329,6 +381,14 @@ func _ai_input(dt: float) -> Vector3:
 	var desired := atan2(-to_t.x, -to_t.z)
 	var err := wrapf(desired - rotation.y, -PI, PI)
 	var speed_goal := ai_speed
+	# Allow enough braking distance to make a street corner at city speeds.
+	for crossing in all_roads:
+		if crossing.axis == axis: continue
+		var distance := (float(crossing.at)-along)*road_dir
+		if distance > 0 and distance < 65:
+			speed_goal = minf(speed_goal,sqrt(49.0+10.0*maxf(0,distance-5)))
+	if chase_target != null:
+		speed_goal = minf(speed_goal,sqrt(30.0+10.0*maxf(0,pos.distance_to(chase_target.position)-12)))
 	if abs(err) > 0.5:
 		speed_goal = 5.0
 	# obstacle ahead
@@ -345,7 +405,7 @@ func _ai_input(dt: float) -> Vector3:
 	else:
 		blocked_t = 0.0
 	var vf := vel.dot(forward())
-	var thr := 1.0 if vf < speed_goal else 0.0
+	var thr := 1.0 if vf < speed_goal and speed_goal > .1 else 0.0
 	if vf > speed_goal + 1.0:
 		brake = 0.6
 	return Vector3(thr, brake, clamp(err * 1.6, -1.0, 1.0))
@@ -380,7 +440,7 @@ func _chase_input(dt: float) -> Vector3:
 		var sp := get_world_3d().direct_space_state
 		var a := global_position + Vector3(0, 1.0, 0)
 		var q0 := PhysicsRayQueryParameters3D.create(a, chase_target.global_position + Vector3(0, 1.0, 0))
-		q0.exclude = [get_rid()]
+		q0.exclude = [get_rid(),chase_target.get_rid()]
 		los = sp.intersect_ray(q0).is_empty()
 	if not los:
 		if road.is_empty() or _road_dist() > 14.0:
@@ -417,12 +477,12 @@ func _chase_direct(dt: float) -> Vector3:
 		# wall or car ahead: back off and turn
 		blocked_t += dt
 		if blocked_t > 0.8:
-			return Vector3(0.0, 1.0, -steer_v)
+			return Vector3(-1.0, 1.0, -steer_v)
 	else:
 		blocked_t = 0.0
 	if blocked_t > 0.8:
-		return Vector3(0.0, 1.0, -steer_v)
-	var goal := 30.0 if abs(err) < 0.5 else 9.0
+		return Vector3(-1.0, 1.0, -steer_v)
+	var goal := minf(30.0,sqrt(14*maxf(0,dist-chase_stop))) if abs(err) < 0.5 else 7.0
 	if dist < chase_stop + 6.0:
 		goal = 0.0
 	var thr := 1.0 if vf < goal else 0.0
