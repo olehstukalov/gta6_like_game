@@ -1,0 +1,18 @@
+# Luke — Godot 4.7.2 port
+
+Run: `godot/run.sh` (Metal on Apple Silicon, Vulkan/MoltenVK on Intel).
+Keys: WASD move · Shift run · Space jump · mouse look · E interact · Esc release mouse.
+
+## Iterations
+1. **City on foot** — the real Costa Lucena (exported from the web game), Luke walking, 50 000 EUR, site prompts.
+
+## City data
+`godot/world/costa_lucena.glb` + `world.json` are generated from the web game's world by
+`node tools/export_world.mjs` (needs the Vite dev server on :5173 and `playwright-core`).
+
+## Export targets (Project > Export, needs 4.7.2 export templates)
+1. macOS Apple Silicon — `arm64`.
+2. macOS Intel — `x86_64`, minimum macOS 11.0.
+
+## Debug flags
+`godot/run.sh -- --shot=/tmp/a.png --at=50,-100 --yaw=3.14 --pitch=-0.25 --dist=5.5` saves a screenshot and quits.
